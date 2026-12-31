@@ -60,7 +60,6 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 | :--- | :--- | :--- |
 | **`INSERT`** | Toggle HUD | Show or hide the compact top-left overlay |
 | **`F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
-| **`F2`** | GPU Mode *(Laptop)* | Cycles **`dGPU`** (High Perf NVIDIA/AMD) → **`iGPU`** (Eco / Battery Intel/AMD iGPU) → **`AUTO`** via Windows `UserGpuPreferences` (applies on next launch; also supports `nfs5_loader.exe --igpu` / `--dgpu`) |
 | **`F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
 | **`F4`** | Active Road-Graph Autopilot | Uses `Porsche.exe`'s native `Track::AdvanceSlice` (`0x004817D0`) junction/segment graph to follow open circuits across multi-branch tracks without ever hitting closed-off barriers, with zero drift and overtaking |
 | **`X`** *(hold)* | Smooth Nitro | Progressive grip-stabilized acceleration (aligns velocity with steering to prevent spinouts; pauses on brake) |

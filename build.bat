@@ -26,11 +26,11 @@ if not exist build mkdir build
 if not exist dist mkdir dist
 
 echo [1/2] Compiling nfs5_internal.dll (x86)...
-cl /nologo /O2 /W4 /MT /EHsc /LD src\nfs5_internal.cpp /Fobuild\nfs5_internal.obj /Fedist\nfs5_internal.dll user32.lib gdi32.lib winmm.lib advapi32.lib
+cl /nologo /O2 /W4 /MT /EHsc /LD src\nfs5_internal.cpp /Fobuild\nfs5_internal.obj /Fedist\nfs5_internal.dll user32.lib gdi32.lib winmm.lib
 if errorlevel 1 exit /b 1
 
 echo [2/2] Compiling nfs5_loader.exe (x86)...
-cl /nologo /O2 /W4 /MT /EHsc src\nfs5_loader.cpp /Fobuild\nfs5_loader.obj /Fedist\nfs5_loader.exe advapi32.lib
+cl /nologo /O2 /W4 /MT /EHsc src\nfs5_loader.cpp /Fobuild\nfs5_loader.obj /Fedist\nfs5_loader.exe
 if errorlevel 1 exit /b 1
 
 del /q dist\*.lib dist\*.exp >nul 2>&1

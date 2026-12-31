@@ -19,8 +19,8 @@
 // 11. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
 // Mod Features:
-//  - F1: Mouse-Steered Smooth Car Flight | F2: GPU Mode (dGPU Perf / iGPU Eco Battery / Auto, applies on restart)
-//  - F3: 360 Mouse Freecam | F4: Active Road-Graph On-Rails Autopilot (Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/-)
+//  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
+//  - F4: Active Road-Graph On-Rails Autopilot (Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/- speed)
 //  - X (hold) / F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
 //  - F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | F5/F6/F7: Teleport | INSERT: HUD | F10: Clean Unload
 
@@ -292,7 +292,6 @@ int  g_deskW = 1920, g_deskH = 1080;
 int  g_refreshHz = 60;
 volatile int  g_fpsMode = 0; // 0 = Auto Monitor Hz (e.g. 165Hz), 1 = Uncapped (MAX), 2 = 60 FPS
 volatile int  g_liveFps = 0;
-volatile int  g_gpuPref = 0; // 0 = Auto (Windows), 1 = iGPU (Eco / Battery), 2 = dGPU (High Perf)
 bool g_dx7BackbufPatched  = false;
 bool g_dx7ReadRectHooked  = false;
 bool g_dx7WriteRectHooked = false;
@@ -463,43 +462,6 @@ HBITMAP g_hudMemBmp = nullptr;
 HGDIOBJ g_hudOldBmp = nullptr;
 HBRUSH  g_brBg = nullptr, g_brAccent = nullptr, g_brSep = nullptr;
 HPEN    g_penBorder = nullptr;
-
-static int read_gpu_pref() {
-    wchar_t exePath[MAX_PATH] = {};
-    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return 0;
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
-                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) return 0;
-    wchar_t buf[128] = {};
-    DWORD sz = sizeof(buf), type = 0;
-    int pref = 0;
-    if (RegQueryValueExW(hKey, exePath, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &sz) == ERROR_SUCCESS && type == REG_SZ) {
-        if (wcsstr(buf, L"GpuPreference=2"))      pref = 2;
-        else if (wcsstr(buf, L"GpuPreference=1")) pref = 1;
-    }
-    RegCloseKey(hKey);
-    return pref;
-}
-
-static bool write_gpu_pref(int pref) {
-    wchar_t exePath[MAX_PATH] = {};
-    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return false;
-    HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
-                        0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) return false;
-    LONG res = ERROR_SUCCESS;
-    if (pref == 1 || pref == 2) {
-        const wchar_t* val = (pref == 2) ? L"GpuPreference=2;" : L"GpuPreference=1;";
-        res = RegSetValueExW(hKey, exePath, 0, REG_SZ,
-                             reinterpret_cast<const BYTE*>(val),
-                             static_cast<DWORD>((wcslen(val) + 1) * sizeof(wchar_t)));
-    } else {
-        res = RegDeleteValueW(hKey, exePath);
-        if (res == ERROR_FILE_NOT_FOUND) res = ERROR_SUCCESS;
-    }
-    RegCloseKey(hKey);
-    return res == ERROR_SUCCESS;
-}
 
 // ---------------------------------------------------------------------------
 // Engine Fix 1: GlobalMemoryStatus 512MB Cap
@@ -1236,9 +1198,6 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         int y = 33, dy = 17;
         draw_row(memDC, y, "F1",      "Fly Car (Mouse+WASD)",  g_fly ? "ON" : "OFF", g_fly ? cOn : cOff, g_fly); y += dy;
-        const char* gpuTxt = (g_gpuPref == 2) ? "dGPU" : ((g_gpuPref == 1) ? "iGPU" : "AUTO");
-        COLORREF gpuCol = (g_gpuPref == 2) ? cHot : ((g_gpuPref == 1) ? cOn : RGB(150, 180, 220));
-        draw_row(memDC, y, "F2",      "GPU Mode (Restart)",    gpuTxt, gpuCol, true); y += dy;
         draw_row(memDC, y, "F3",      "Freecam (Mouse+IJKL)",  g_freecam ? "ON" : "OFF", g_freecam ? cOn : cOff, g_freecam); y += dy;
         char autoBuf[24];
         std::snprintf(autoBuf, sizeof(autoBuf), "%s x%.1f", g_autopilot ? "RAILS" : "OFF", g_boostPower);
@@ -1288,7 +1247,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     g_brSep     = CreateSolidBrush(RGB(36, 42, 56));
     g_penBorder = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
 
-    constexpr int W = 314, H = 203;
+    constexpr int W = 314, H = 186;
     g_overlayHwnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         wc.lpszClassName, "", WS_POPUP,
@@ -1323,18 +1282,6 @@ static DWORD WINAPI OverlayThread(LPVOID) {
             play_tone(g_fly ? 1050 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_fly ? "Fly ON (Mouse+WASD)" : "Fly OFF");
             ++g_msgGen;
-        }
-        if (keys.pressed(VK_F2)) {
-            // Cycle GPU preference: 2 (dGPU Perf) -> 1 (iGPU Eco/Battery) -> 0 (Windows Auto)
-            int nextPref = (g_gpuPref == 2) ? 1 : ((g_gpuPref == 1) ? 0 : 2);
-            if (write_gpu_pref(nextPref)) {
-                g_gpuPref = nextPref;
-                play_tone(nextPref == 2 ? 1400 : (nextPref == 1 ? 950 : 750), 40);
-                if (nextPref == 2)      std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->dGPU (Restart game!)");
-                else if (nextPref == 1) std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->iGPU Eco (Restart!)");
-                else                    std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->AUTO (Restart game!)");
-                ++g_msgGen;
-            }
         }
         if (keys.pressed(VK_F3)) {
             g_freecam = !g_freecam;
@@ -1434,7 +1381,6 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                          | (static_cast<uint32_t>(g_hasSavedTp) << 6)
                          | (static_cast<uint32_t>(g_dx7Patched) << 7)
                          | (static_cast<uint32_t>(g_fpsMode & 3) << 8)
-                         | (static_cast<uint32_t>(g_gpuPref & 3) << 26)
                          | (static_cast<uint32_t>(static_cast<int>(g_boostPower * 10.0f) & 0x3F) << 10)
                          | (static_cast<uint32_t>(g_liveFps & 0x3FF) << 16)
                          ^ (static_cast<uint32_t>(inRace ? static_cast<int>(g_hudKmh) : 0) * 2654435761u)
@@ -1762,7 +1708,6 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
             dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 500) {
             g_refreshHz = static_cast<int>(dm.dmDisplayFrequency);
         }
-        g_gpuPref = read_gpu_pref();
         std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Win11 HD + %dHz Ready!", g_refreshHz);
         g_cx = g_deskW / 2;
         g_cy = g_deskH / 2;
