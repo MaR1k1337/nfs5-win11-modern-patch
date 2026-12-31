@@ -1,5 +1,5 @@
 // src/nfs5_internal.cpp
-// x86 (32-bit) Internal DLL v1.0.4 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
+// x86 (32-bit) Internal DLL v1.0.5 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
 //
 // Complete Windows 11 Engine Fixes (active from frame 0 via nfs5_loader.exe):
 //  1. Single-Core CPU Affinity (eliminates multi-core Win11 crashes, audio glitches & LAN desyncs!)
@@ -16,7 +16,9 @@
 //  8. gimme.dll crash blocker (fixes classic Win10/11 crash at gimme.dll+0x1055E0 on Menu Continue!)
 //  9. FEComboBox NULL-accessor crash guard (fixes 0x004C50DA crash in FE menus!)
 // 10. dx7z.dll _THRASH_readrect/_THRASH_writerect bounds guard (fixes 0x600150DD sun lens flare crash!)
-// 11. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
+// 11. DirectInput HID DeviceInfo Cache (fixes severe Win11 Options-menu mouse freeze caused by
+//     Porsche.exe calling IDirectInputDevice::GetDeviceInfo every frame -> HID.DLL re-enumerating all HIDs!)
+// 12. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
 // Mod Features:
 //  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
@@ -77,6 +79,17 @@ constexpr size_t    HOOK_LEN                 = 9;
 constexpr uintptr_t ADDR_COMBO_BASEINIT_CALL = 0x004C4E3A;
 constexpr uintptr_t ADDR_FE_ACCESSOR_INIT    = 0x004BCF90;
 constexpr uint8_t   ORIG_COMBO_CALL[5]       = { 0xE8, 0x51, 0x81, 0xFF, 0xFF };
+
+// Hook target: FillDIDeviceInfo (0x0056FDB0) called every frame in Options menus!
+// On Windows 11, IDirectInputDeviceA::GetDeviceInfo triggers HID.DLL to open/query every HID device
+// synchronously (100-400ms per frame -> frozen mouse in Options!). Caching by pDev eliminates the freeze!
+constexpr uintptr_t ADDR_DI_FILL_INFO        = 0x0056FDB0;
+constexpr uintptr_t ADDR_DI_CALLS[3]         = { 0x00532EE4, 0x00537596, 0x0055FF3F };
+constexpr uint8_t   ORIG_DI_CALLS[3][5]      = {
+    { 0xE8, 0xC7, 0xCE, 0x03, 0x00 },
+    { 0xE8, 0x15, 0x88, 0x03, 0x00 },
+    { 0xE8, 0x6C, 0xFE, 0x00, 0x00 },
+};
 
 // Patch target: initrender (0x004DC180) movie render mode load at 0x004DC1CC
 // Original: 8B 4C 24 34 (mov ecx, [esp+34h]) -> 0 = broken Win11 DirectDraw YUV Overlay (black screen!)
@@ -222,6 +235,7 @@ uint8_t  g_origPrologue[HOOK_LEN] = {};
 bool     g_setCamHooked = false;
 bool     g_aiHooked = false;
 bool     g_comboHooked = false;
+bool     g_diCallHooked[3] = { false, false, false };
 bool     g_moviePatched = false;
 bool     g_timerActive = false;
 bool     g_hooksOk = false;
@@ -285,6 +299,49 @@ void __fastcall hkComboBoxBaseInit(uint8_t* comboBox, void* /*edx*/) {
             if (*pAcc140 == nullptr) *pAcc140 = &g_dummyAccessor;
         }
     }
+}
+
+using FillDIDeviceInfoFn = int(__cdecl*)(void* pDev, void* outBuf);
+static FillDIDeviceInfoFn g_origFillDIDeviceInfo = reinterpret_cast<FillDIDeviceInfoFn>(ADDR_DI_FILL_INFO);
+
+struct DIDevCacheEntry {
+    void*   pDev;
+    int     ret;
+    DWORD   tick;
+    bool    valid;
+    uint8_t data[0x21C];
+};
+static DIDevCacheEntry g_diCache[8] = {};
+
+int __cdecl hkFillDIDeviceInfo(void* pDev, void* outBuf) {
+    if (g_unloading || !pDev || !outBuf) {
+        return g_origFillDIDeviceInfo(pDev, outBuf);
+    }
+    DWORD now = GetTickCount();
+    int freeSlot = -1;
+    int oldestSlot = 0;
+    DWORD oldestAge = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (g_diCache[i].valid && g_diCache[i].pDev == pDev) {
+            if ((now - g_diCache[i].tick) < 30000u) {
+                std::memcpy(outBuf, g_diCache[i].data, 0x21C);
+                return g_diCache[i].ret;
+            }
+            freeSlot = i;
+            break;
+        }
+        if (!g_diCache[i].valid && freeSlot < 0) freeSlot = i;
+        DWORD age = now - g_diCache[i].tick;
+        if (age >= oldestAge) { oldestAge = age; oldestSlot = i; }
+    }
+    int ret = g_origFillDIDeviceInfo(pDev, outBuf);
+    int slot = (freeSlot >= 0) ? freeSlot : oldestSlot;
+    g_diCache[slot].pDev  = pDev;
+    g_diCache[slot].ret   = ret;
+    g_diCache[slot].tick  = now;
+    g_diCache[slot].valid = true;
+    std::memcpy(g_diCache[slot].data, outBuf, 0x21C);
+    return ret;
 }
 
 // Live Blt source dimensions & FPS unlocker / pacer state
@@ -1100,6 +1157,12 @@ static void restore_all_hooks() {
         write_mem(ADDR_COMBO_BASEINIT_CALL, ORIG_COMBO_CALL, 5, true);
         g_comboHooked = false;
     }
+    for (int i = 0; i < 3; ++i) {
+        if (g_diCallHooked[i]) {
+            write_mem(ADDR_DI_CALLS[i], ORIG_DI_CALLS[i], 5, true);
+            g_diCallHooked[i] = false;
+        }
+    }
     if (g_moviePatched) {
         write_mem(ADDR_MOVIE_MODE_LOAD, ORIG_MOVIE_MODE, 4, true);
         g_moviePatched = false;
@@ -1666,6 +1729,16 @@ static bool install_hooks() {
         std::memcpy(callPatch + 1, &rel, 4);
         if (write_mem(ADDR_COMBO_BASEINIT_CALL, callPatch, 5, true))
             g_comboHooked = true;
+    }
+    // Cache DirectInput GetDeviceInfo results (eliminates severe Win11 Options-menu HID.DLL mouse freeze!)
+    for (int i = 0; i < 3; ++i) {
+        if (std::memcmp(reinterpret_cast<void*>(ADDR_DI_CALLS[i]), ORIG_DI_CALLS[i], 5) == 0) {
+            uint8_t callPatch[5] = { 0xE8, 0, 0, 0, 0 };
+            int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&hkFillDIDeviceInfo) - (ADDR_DI_CALLS[i] + 5));
+            std::memcpy(callPatch + 1, &rel, 4);
+            if (write_mem(ADDR_DI_CALLS[i], callPatch, 5, true))
+                g_diCallHooked[i] = true;
+        }
     }
     // Force .mad video playback to THRASH 3D quad mode (fixes Win11 black screen intro/era/chronicle videos!)
     if (std::memcmp(reinterpret_cast<void*>(ADDR_MOVIE_MODE_LOAD), ORIG_MOVIE_MODE, 4) == 0) {

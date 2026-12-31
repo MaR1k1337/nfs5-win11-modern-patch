@@ -46,6 +46,7 @@ All engine fixes activate automatically on launch via `nfs5_loader.exe`:
 | **`gimme.dll` Continue Crash** | Instant `0xC0000005` crash at `gimme.dll+0x1055E0` when selecting a profile | Blocks `gimme.dll` via `LoadLibraryA` IAT hook (cleanly skipped by `Porsche.exe` at `0x004DBE11`) |
 | **Sun Lens-Flare Crash** | `0xC0000005` crash in `dx7z.dll+0x150DD` when the sun hits the top screen edge (`y = -2`) | Bounds-checks `_THRASH_readrect` & `_THRASH_writerect` (`+0x1E7B` / `+0x1EAB`) against active surface dimensions |
 | **FE Menu ComboBox Crash** | `0xC0000005` crash at `0x004C50DA` on NULL `FEPositionableAccessor*` | Hooks `FEComboBox::Init` (`0x004C4E3A`) and supplies a safe 28-slot fallback accessor if NULL |
+| **Options Menu HID Mouse Freeze** | Severe 1–2 FPS freeze in Options menu on Win11 (`DINPUT.dll` → `HID.DLL` re-enumerates all HIDs every frame) | Hooks and caches `FillDIDeviceInfo` (`0x0056FDB0` at `0x532EE4`/`0x537596`/`0x55FF3F`) per DirectInput device pointer |
 | **High-DPI Scaling Fix** | 125%/150% laptop scaling crops the viewport | Enables `PER_MONITOR_AWARE_V2` DPI awareness before window creation |
 | **>2 GB RAM Texture Fix** | Blurry textures / heap errors due to signed 32-bit RAM check | Caps `GlobalMemoryStatus` at 512 MB via IAT hook |
 | **Multi-Core Stability** | Random race-condition crashes, audio glitches, and LAN desyncs | Pins `Porsche.exe` to Core 0 (`SetProcessAffinityMask(1)`) and enables 1 ms timer resolution (`timeBeginPeriod(1)`) |
@@ -74,7 +75,7 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.4.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.5.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
 2. Extract all files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`
