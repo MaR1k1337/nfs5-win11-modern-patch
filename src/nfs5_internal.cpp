@@ -1,5 +1,5 @@
 // src/nfs5_internal.cpp
-// x86 (32-bit) Internal DLL v1.0.5 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
+// x86 (32-bit) Internal DLL v1.0.6 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
 //
 // Complete Windows 11 Engine Fixes (active from frame 0 via nfs5_loader.exe):
 //  1. Single-Core CPU Affinity (eliminates multi-core Win11 crashes, audio glitches & LAN desyncs!)
@@ -20,11 +20,11 @@
 //     Porsche.exe calling IDirectInputDevice::GetDeviceInfo every frame -> HID.DLL re-enumerating all HIDs!)
 // 12. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
-// Mod Features:
-//  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
-//  - F4: Active Road-Graph On-Rails Autopilot (Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/- speed)
-//  - X (hold) / F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
-//  - F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | F5/F6/F7: Teleport | INSERT: HUD | F10: Clean Unload
+// Mod Features (Ctrl+F1..F10 avoids all built-in NFS5 F1..F12 & +/- hotkeys!):
+//  - Ctrl+F1: Mouse-Steered Smooth Car Flight | Ctrl+F3: 360 Mouse Freecam
+//  - Ctrl+F4: Active Road-Graph On-Rails Autopilot (Track::AdvanceSlice 0x4817D0 + PgUp/PgDn or Ctrl+ +/-)
+//  - X (hold) / Ctrl+F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
+//  - Ctrl+F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | Ctrl+F5/F6/F7: Teleport | INSERT: HUD | Ctrl+F10: Unload
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -1198,11 +1198,11 @@ static void draw_row(HDC hdc, int y, const char* key, const char* label, const c
     SetTextColor(hdc, RGB(110, 185, 255));
     TextOutA(hdc, 10, y, key, static_cast<int>(std::strlen(key)));
     SetTextColor(hdc, active ? RGB(240, 244, 250) : RGB(180, 188, 202));
-    TextOutA(hdc, 62, y, label, static_cast<int>(std::strlen(label)));
+    TextOutA(hdc, 78, y, label, static_cast<int>(std::strlen(label)));
     if (badge && badge[0]) {
         SelectObject(hdc, g_fontBold);
         SetTextColor(hdc, badgeCol);
-        RECT br = { 210, y, 304, y + 16 };
+        RECT br = { 226, y, 322, y + 16 };
         DrawTextA(hdc, badge, -1, &br, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
         SelectObject(hdc, g_fontBody);
     }
@@ -1260,20 +1260,20 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         const COLORREF cOff = RGB(102, 112, 128);
 
         int y = 33, dy = 17;
-        draw_row(memDC, y, "F1",      "Fly Car (Mouse+WASD)",  g_fly ? "ON" : "OFF", g_fly ? cOn : cOff, g_fly); y += dy;
-        draw_row(memDC, y, "F3",      "Freecam (Mouse+IJKL)",  g_freecam ? "ON" : "OFF", g_freecam ? cOn : cOff, g_freecam); y += dy;
+        draw_row(memDC, y, "Ctrl+F1",   "Fly Car (Mouse+WASD)",  g_fly ? "ON" : "OFF", g_fly ? cOn : cOff, g_fly); y += dy;
+        draw_row(memDC, y, "Ctrl+F3",   "Freecam (Mouse+IJKL)",  g_freecam ? "ON" : "OFF", g_freecam ? cOn : cOff, g_freecam); y += dy;
         char autoBuf[24];
         std::snprintf(autoBuf, sizeof(autoBuf), "%s x%.1f", g_autopilot ? "RAILS" : "OFF", g_boostPower);
-        draw_row(memDC, y, "F4",      "Autopilot (PgUp/Dn +-)", autoBuf, g_autopilot ? cOn : cOff, g_autopilot); y += dy;
+        draw_row(memDC, y, "Ctrl+F4",   "Autopilot (PgUp/Dn)",   autoBuf, g_autopilot ? cOn : cOff, g_autopilot); y += dy;
         const char* bTxt = g_nitroHeld ? "NITRO!" : (g_speedBoost ? "ON" : "OFF");
-        draw_row(memDC, y, "X / F8",  "Smooth Nitro (Grip)",   bTxt, g_nitroHeld ? cHot : (g_speedBoost ? cOn : cOff), g_nitroHeld || g_speedBoost); y += dy;
+        draw_row(memDC, y, "X / ^F8",   "Smooth Nitro (Grip)",   bTxt, g_nitroHeld ? cHot : (g_speedBoost ? cOn : cOff), g_nitroHeld || g_speedBoost); y += dy;
         char fpsBuf[20];
         if (g_fpsMode == 0)      std::snprintf(fpsBuf, sizeof(fpsBuf), "%d Hz", g_refreshHz);
         else if (g_fpsMode == 1) std::snprintf(fpsBuf, sizeof(fpsBuf), "MAX");
         else                     std::snprintf(fpsBuf, sizeof(fpsBuf), "60 Hz");
-        draw_row(memDC, y, "F9",      "FPS Unlock / Limit",    fpsBuf, (g_fpsMode == 1) ? cHot : cOn, true); y += dy;
-        draw_row(memDC, y, "F5 / F6", "Save / Load Teleport",  g_hasSavedTp ? "SAVED" : "-", g_hasSavedTp ? cOn : cOff, g_hasSavedTp); y += dy;
-        draw_row(memDC, y, "F7 / F10","TP->Cam / Unload",      g_dx7Patched ? "1080p" : "", cOn, false); y += dy + 4;
+        draw_row(memDC, y, "Ctrl+F9",   "FPS Unlock / Limit",    fpsBuf, (g_fpsMode == 1) ? cHot : cOn, true); y += dy;
+        draw_row(memDC, y, "^F5 / ^F6", "Save / Load Teleport",  g_hasSavedTp ? "SAVED" : "-", g_hasSavedTp ? cOn : cOff, g_hasSavedTp); y += dy;
+        draw_row(memDC, y, "^F7 / ^F10","TP->Cam / Unload",      g_dx7Patched ? "1080p" : "", cOn, false); y += dy + 4;
 
         RECT sep2 = { 10, y, W - 10, y + 1 };
         FillRect(memDC, &sep2, g_brSep);
@@ -1310,7 +1310,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     g_brSep     = CreateSolidBrush(RGB(36, 42, 56));
     g_penBorder = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
 
-    constexpr int W = 314, H = 186;
+    constexpr int W = 332, H = 186;
     g_overlayHwnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         wc.lpszClassName, "", WS_POPUP,
@@ -1338,36 +1338,52 @@ static DWORD WINAPI OverlayThread(LPVOID) {
         bool inRace  = (car != nullptr) && has_active_track();
         g_inRace     = inRace;
 
-        if (keys.pressed(VK_INSERT)) { g_menuOpen = !g_menuOpen; play_tone(g_menuOpen ? 820 : 520, 35); }
-        if (keys.pressed(VK_F1)) {
+        bool ctrl   = is_down(VK_CONTROL);
+        bool pIns   = keys.pressed(VK_INSERT);
+        bool pF1    = keys.pressed(VK_F1);
+        bool pF3    = keys.pressed(VK_F3);
+        bool pF4    = keys.pressed(VK_F4);
+        bool pF5    = keys.pressed(VK_F5);
+        bool pF6    = keys.pressed(VK_F6);
+        bool pF7    = keys.pressed(VK_F7);
+        bool pF8    = keys.pressed(VK_F8);
+        bool pF9    = keys.pressed(VK_F9);
+        bool pF10   = keys.pressed(VK_F10);
+        bool pPgUp  = keys.pressed(VK_PRIOR);
+        bool pPgDn  = keys.pressed(VK_NEXT);
+        bool pPlus  = keys.pressed(VK_OEM_PLUS)  || keys.pressed(VK_ADD);
+        bool pMinus = keys.pressed(VK_OEM_MINUS) || keys.pressed(VK_SUBTRACT);
+
+        if (pIns) { g_menuOpen = !g_menuOpen; play_tone(g_menuOpen ? 820 : 520, 35); }
+        if (ctrl && pF1) {
             g_fly = !g_fly;
             if (g_fly) { g_autopilot = false; g_speedBoost = false; g_reqInitFly = true; }
             play_tone(g_fly ? 1050 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_fly ? "Fly ON (Mouse+WASD)" : "Fly OFF");
             ++g_msgGen;
         }
-        if (keys.pressed(VK_F3)) {
+        if (ctrl && pF3) {
             g_freecam = !g_freecam;
             if (g_freecam) g_reqInitCam = true;
             play_tone(g_freecam ? 1150 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_freecam ? "Freecam ON (Mouse+IJKL)" : "Freecam OFF");
             ++g_msgGen;
         }
-        if (keys.pressed(VK_F4)) {
+        if (ctrl && pF4) {
             g_autopilot = !g_autopilot;
             if (g_autopilot) { g_fly = false; g_reqInitAuto = true; }
             play_tone(g_autopilot ? 1220 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_autopilot ? "Autopilot ON (x%.1f)" : "Autopilot OFF", g_boostPower);
             ++g_msgGen;
         }
-        if (keys.pressed(VK_F8)) {
+        if (ctrl && pF8) {
             g_speedBoost = !g_speedBoost;
             if (g_speedBoost) { g_fly = false; }
             play_tone(g_speedBoost ? 1350 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_speedBoost ? "Smooth Boost ON (x%.1f)" : "Smooth Boost OFF", g_boostPower);
             ++g_msgGen;
         }
-        if (keys.pressed(VK_F9)) {
+        if (ctrl && pF9) {
             g_fpsMode = (g_fpsMode + 1) % 3;
             g_pfNextTarget.QuadPart = 0;
             play_tone(g_fpsMode == 1 ? 1480 : (g_fpsMode == 0 ? 1180 : 780), 40);
@@ -1376,22 +1392,22 @@ static DWORD WINAPI OverlayThread(LPVOID) {
             else                     std::snprintf(g_lastMsg, sizeof(g_lastMsg), "FPS: 60 Hz Cap");
             ++g_msgGen;
         }
-        if (keys.pressed(VK_PRIOR) || keys.pressed(VK_OEM_PLUS) || keys.pressed(VK_ADD)) {
+        if (pPgUp || (ctrl && pPlus)) {
             g_boostPower = clampf(g_boostPower + 0.10f, 0.40f, 2.00f);
             play_tone(1320, 30);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
             ++g_msgGen;
         }
-        if (keys.pressed(VK_NEXT) || keys.pressed(VK_OEM_MINUS) || keys.pressed(VK_SUBTRACT)) {
+        if (pPgDn || (ctrl && pMinus)) {
             g_boostPower = clampf(g_boostPower - 0.10f, 0.40f, 2.00f);
             play_tone(760, 30);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
             ++g_msgGen;
         }
-        if (keys.pressed(VK_F5) && inRace) { g_reqTpSave = true; play_tone(950, 35, 1250, 35); }
-        if (keys.pressed(VK_F6) && inRace && g_hasSavedTp) { g_reqTpLoad = true; play_tone(1250, 35, 950, 35); }
-        if (keys.pressed(VK_F7) && inRace) { g_reqTpCamOrHop = true; play_tone(1100, 40, 1400, 40); }
-        if (keys.pressed(VK_F10)) { g_unloading = true; break; }
+        if (ctrl && pF5 && inRace) { g_reqTpSave = true; play_tone(950, 35, 1250, 35); }
+        if (ctrl && pF6 && inRace && g_hasSavedTp) { g_reqTpLoad = true; play_tone(1250, 35, 950, 35); }
+        if (ctrl && pF7 && inRace) { g_reqTpCamOrHop = true; play_tone(1100, 40, 1400, 40); }
+        if (ctrl && pF10) { g_unloading = true; break; }
 
         bool wantVis = g_menuOpen && !g_unloading;
         if (wantVis != wasVisible) {

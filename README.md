@@ -60,22 +60,22 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 | Key | Feature | Description |
 | :--- | :--- | :--- |
 | **`INSERT`** | Toggle HUD | Show or hide the compact top-left overlay |
-| **`F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
-| **`F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
-| **`F4`** | Active Road-Graph Autopilot | Uses `Porsche.exe`'s native `Track::AdvanceSlice` (`0x004817D0`) junction/segment graph to follow open circuits across multi-branch tracks without ever hitting closed-off barriers, with zero drift and overtaking |
+| **`Ctrl + F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
+| **`Ctrl + F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
+| **`Ctrl + F4`** | Active Road-Graph Autopilot | Uses `Porsche.exe`'s native `Track::AdvanceSlice` (`0x004817D0`) junction/segment graph to follow open circuits across multi-branch tracks without ever hitting closed-off barriers, with zero drift and overtaking |
 | **`X`** *(hold)* | Smooth Nitro | Progressive grip-stabilized acceleration (aligns velocity with steering to prevent spinouts; pauses on brake) |
-| **`F8`** | Speed Boost Toggle | Continuous smooth boost with active anti-drift grip lock and turn-rate throttling |
-| **`F9`** | FPS Mode | Cycles **`Monitor Hz`** (auto-detected, e.g. `165 Hz`) → **`MAX` (Uncapped)** → **`60 Hz`** |
-| **`PgUp` / `PgDn`** or **`+` / `-`** | Speed / Boost Power | Adjust Autopilot & Boost speed (`0.4×` – `2.0×`, ~`75`–`380 km/h`) |
-| **`F5` / `F6`** | Save / Load Position | Save current car position & orientation and teleport back anytime |
-| **`F7`** | Teleport to Cam / Hop | Teleports car to Freecam position (or hops `+15 m` up if Freecam is off) |
-| **`F10`** | Clean Unload | Restores all hooks, patches, timers, and unloads `nfs5_internal.dll` safely |
+| **`Ctrl + F8`** | Speed Boost Toggle | Continuous smooth boost with active anti-drift grip lock and turn-rate throttling |
+| **`Ctrl + F9`** | FPS Mode | Cycles **`Monitor Hz`** (auto-detected, e.g. `165 Hz`) → **`MAX` (Uncapped)** → **`60 Hz`** |
+| **`PgUp` / `PgDn`** or **`Ctrl + +/-`** | Speed / Boost Power | Adjust Autopilot & Boost speed (`0.4×` – `2.0×`, ~`75`–`380 km/h`) without conflicting with NFS5's `+/-` minimap zoom |
+| **`Ctrl + F5` / `Ctrl + F6`** | Save / Load Position | Save current car position & orientation and teleport back anytime |
+| **`Ctrl + F7`** | Teleport to Cam / Hop | Teleports car to Freecam position (or hops `+15 m` up if Freecam is off) |
+| **`Ctrl + F10`** | Clean Unload | Restores all hooks, patches, timers, and unloads `nfs5_internal.dll` safely |
 
 ---
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.5.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.6.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
 2. Extract all files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`
