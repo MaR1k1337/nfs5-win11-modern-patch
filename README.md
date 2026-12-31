@@ -12,7 +12,7 @@
 
 <br />
 
-[⬇️ Download v1.0.0](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/tag/v1.0.0) &nbsp;•&nbsp;
+[⬇️ Download Latest Release](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) &nbsp;•&nbsp;
 [✨ Features](#-windows-11-engine--crash-fixes) &nbsp;•&nbsp;
 [🎮 Controls](#-in-game-controls) &nbsp;•&nbsp;
 [🌐 Wi-Fi / LAN Guide](#-local-wi-fi--lan-multiplayer-windows-11) &nbsp;•&nbsp;
@@ -72,7 +72,7 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.0.zip`** from the [**Releases**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/tag/v1.0.0) page.
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.1.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
 2. Extract all files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`
