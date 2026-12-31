@@ -1,5 +1,5 @@
 // src/nfs5_internal.cpp
-// x86 (32-bit) Internal DLL v1.0.3 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
+// x86 (32-bit) Internal DLL v1.0.4 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
 //
 // Complete Windows 11 Engine Fixes (active from frame 0 via nfs5_loader.exe):
 //  1. Single-Core CPU Affinity (eliminates multi-core Win11 crashes, audio glitches & LAN desyncs!)
@@ -19,8 +19,8 @@
 // 11. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
 // Mod Features:
-//  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
-//  - F4: Active Road-Graph On-Rails Autopilot (uses Porsche.exe Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/- speed)
+//  - F1: Mouse-Steered Smooth Car Flight | F2: GPU Mode (dGPU Perf / iGPU Eco Battery / Auto, applies on restart)
+//  - F3: 360 Mouse Freecam | F4: Active Road-Graph On-Rails Autopilot (Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/-)
 //  - X (hold) / F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
 //  - F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | F5/F6/F7: Teleport | INSERT: HUD | F10: Clean Unload
 
@@ -292,6 +292,7 @@ int  g_deskW = 1920, g_deskH = 1080;
 int  g_refreshHz = 60;
 volatile int  g_fpsMode = 0; // 0 = Auto Monitor Hz (e.g. 165Hz), 1 = Uncapped (MAX), 2 = 60 FPS
 volatile int  g_liveFps = 0;
+volatile int  g_gpuPref = 0; // 0 = Auto (Windows), 1 = iGPU (Eco / Battery), 2 = dGPU (High Perf)
 bool g_dx7BackbufPatched  = false;
 bool g_dx7ReadRectHooked  = false;
 bool g_dx7WriteRectHooked = false;
@@ -308,6 +309,14 @@ LARGE_INTEGER g_pfFpsStart   = {};
 int           g_pfFrameCount = 0;
 
 int __stdcall hkThrashPageFlip() {
+    static bool s_mainPinned = false;
+    if (!s_mainPinned) {
+        // Pin ONLY the main game thread to Core 0 (preserves NFS5 single-core stability & RDTSC
+        // without choking NVIDIA/Intel GPU driver worker threads or DirectSound on Core 0!)
+        SetThreadAffinityMask(GetCurrentThread(), 1);
+        s_mainPinned = true;
+    }
+
     int ret = g_origThrashPageFlipInner ? g_origThrashPageFlipInner() : 1;
     if (g_unloading) return ret;
 
@@ -327,11 +336,12 @@ int __stdcall hkThrashPageFlip() {
             }
         }
 
-        // Hybrid Sleep + QPC spin frame pacer (matches monitor refresh rate e.g. 165Hz with zero stutter)
+        // Hybrid Sleep + QPC spin frame pacer (auto-matched to monitor refresh rate e.g. 165Hz)
         int targetHz = (g_fpsMode == 0) ? g_refreshHz : ((g_fpsMode == 2) ? 60 : 0);
         if (targetHz > 0) {
             LONGLONG frameTicks = g_qpcFreq.QuadPart / targetHz;
-            if (g_pfNextTarget.QuadPart == 0 || (now.QuadPart - g_pfNextTarget.QuadPart) > (frameTicks * 4)) {
+            if (g_pfNextTarget.QuadPart == 0 || now.QuadPart >= g_pfNextTarget.QuadPart) {
+                // Already at or past target deadline: never wait, reset next deadline cleanly from now
                 g_pfNextTarget.QuadPart = now.QuadPart + frameTicks;
             } else {
                 LONGLONG remain = g_pfNextTarget.QuadPart - now.QuadPart;
@@ -453,6 +463,43 @@ HBITMAP g_hudMemBmp = nullptr;
 HGDIOBJ g_hudOldBmp = nullptr;
 HBRUSH  g_brBg = nullptr, g_brAccent = nullptr, g_brSep = nullptr;
 HPEN    g_penBorder = nullptr;
+
+static int read_gpu_pref() {
+    wchar_t exePath[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return 0;
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
+                      0, KEY_QUERY_VALUE, &hKey) != ERROR_SUCCESS) return 0;
+    wchar_t buf[128] = {};
+    DWORD sz = sizeof(buf), type = 0;
+    int pref = 0;
+    if (RegQueryValueExW(hKey, exePath, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &sz) == ERROR_SUCCESS && type == REG_SZ) {
+        if (wcsstr(buf, L"GpuPreference=2"))      pref = 2;
+        else if (wcsstr(buf, L"GpuPreference=1")) pref = 1;
+    }
+    RegCloseKey(hKey);
+    return pref;
+}
+
+static bool write_gpu_pref(int pref) {
+    wchar_t exePath[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return false;
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
+                        0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) return false;
+    LONG res = ERROR_SUCCESS;
+    if (pref == 1 || pref == 2) {
+        const wchar_t* val = (pref == 2) ? L"GpuPreference=2;" : L"GpuPreference=1;";
+        res = RegSetValueExW(hKey, exePath, 0, REG_SZ,
+                             reinterpret_cast<const BYTE*>(val),
+                             static_cast<DWORD>((wcslen(val) + 1) * sizeof(wchar_t)));
+    } else {
+        res = RegDeleteValueW(hKey, exePath);
+        if (res == ERROR_FILE_NOT_FOUND) res = ERROR_SUCCESS;
+    }
+    RegCloseKey(hKey);
+    return res == ERROR_SUCCESS;
+}
 
 // ---------------------------------------------------------------------------
 // Engine Fix 1: GlobalMemoryStatus 512MB Cap
@@ -718,7 +765,12 @@ static bool get_track_slices(uintptr_t& outTrkAddr, const TrackSlice*& outSlices
 
 using TrackAdvanceSliceFn = int(__thiscall*)(void* trackThis, int curSlice, int delta, int branchOverride);
 
-// Find the active road segment [sStart, sEnd] containing `slice` in Track::segments (track + 0x18, 0x28 bytes/entry)
+static bool has_active_track() {
+    uintptr_t t = 0;
+    const TrackSlice* s = nullptr;
+    int cnt = 0;
+    return get_track_slices(t, s, cnt);
+}
 static bool get_slice_segment(uintptr_t trkAddr, int slice, int& outStart, int& outEnd) {
     if (trkAddr < 0x10000 || slice < 0) return false;
     uintptr_t segVecPtr = *reinterpret_cast<uintptr_t*>(trkAddr + 0x18);
@@ -1184,6 +1236,9 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         int y = 33, dy = 17;
         draw_row(memDC, y, "F1",      "Fly Car (Mouse+WASD)",  g_fly ? "ON" : "OFF", g_fly ? cOn : cOff, g_fly); y += dy;
+        const char* gpuTxt = (g_gpuPref == 2) ? "dGPU" : ((g_gpuPref == 1) ? "iGPU" : "AUTO");
+        COLORREF gpuCol = (g_gpuPref == 2) ? cHot : ((g_gpuPref == 1) ? cOn : RGB(150, 180, 220));
+        draw_row(memDC, y, "F2",      "GPU Mode (Restart)",    gpuTxt, gpuCol, true); y += dy;
         draw_row(memDC, y, "F3",      "Freecam (Mouse+IJKL)",  g_freecam ? "ON" : "OFF", g_freecam ? cOn : cOff, g_freecam); y += dy;
         char autoBuf[24];
         std::snprintf(autoBuf, sizeof(autoBuf), "%s x%.1f", g_autopilot ? "RAILS" : "OFF", g_boostPower);
@@ -1233,7 +1288,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     g_brSep     = CreateSolidBrush(RGB(36, 42, 56));
     g_penBorder = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
 
-    constexpr int W = 314, H = 186;
+    constexpr int W = 314, H = 203;
     g_overlayHwnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         wc.lpszClassName, "", WS_POPUP,
@@ -1258,7 +1313,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
         }
 
         uint8_t* car = get_player_car();
-        bool inRace  = (car != nullptr);
+        bool inRace  = (car != nullptr) && has_active_track();
         g_inRace     = inRace;
 
         if (keys.pressed(VK_INSERT)) { g_menuOpen = !g_menuOpen; play_tone(g_menuOpen ? 820 : 520, 35); }
@@ -1268,6 +1323,18 @@ static DWORD WINAPI OverlayThread(LPVOID) {
             play_tone(g_fly ? 1050 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_fly ? "Fly ON (Mouse+WASD)" : "Fly OFF");
             ++g_msgGen;
+        }
+        if (keys.pressed(VK_F2)) {
+            // Cycle GPU preference: 2 (dGPU Perf) -> 1 (iGPU Eco/Battery) -> 0 (Windows Auto)
+            int nextPref = (g_gpuPref == 2) ? 1 : ((g_gpuPref == 1) ? 0 : 2);
+            if (write_gpu_pref(nextPref)) {
+                g_gpuPref = nextPref;
+                play_tone(nextPref == 2 ? 1400 : (nextPref == 1 ? 950 : 750), 40);
+                if (nextPref == 2)      std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->dGPU (Restart game!)");
+                else if (nextPref == 1) std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->iGPU Eco (Restart!)");
+                else                    std::snprintf(g_lastMsg, sizeof(g_lastMsg), "GPU->AUTO (Restart game!)");
+                ++g_msgGen;
+            }
         }
         if (keys.pressed(VK_F3)) {
             g_freecam = !g_freecam;
@@ -1367,6 +1434,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                          | (static_cast<uint32_t>(g_hasSavedTp) << 6)
                          | (static_cast<uint32_t>(g_dx7Patched) << 7)
                          | (static_cast<uint32_t>(g_fpsMode & 3) << 8)
+                         | (static_cast<uint32_t>(g_gpuPref & 3) << 26)
                          | (static_cast<uint32_t>(static_cast<int>(g_boostPower * 10.0f) & 0x3F) << 10)
                          | (static_cast<uint32_t>(g_liveFps & 0x3FF) << 16)
                          ^ (static_cast<uint32_t>(inRace ? static_cast<int>(g_hudKmh) : 0) * 2654435761u)
@@ -1432,7 +1500,7 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
     g_qpcLast = now;
 
     uint8_t* car = get_player_car();
-    bool inRace  = (car != nullptr);
+    bool inRace  = (car != nullptr) && has_active_track();
     g_inRace     = inRace;
 
     if (g_wasInRace && !inRace) {
@@ -1475,7 +1543,12 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
         }
 
         Vec3 curVel = *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL);
-        if (is_finite3(curVel)) g_hudKmh = len3(curVel) * 3.6f;
+        if (is_finite3(curVel)) {
+            float spd = len3(curVel) * 3.6f;
+            g_hudKmh = (std::isfinite(spd) && spd >= 0.0f && spd < 999.0f) ? spd : 0.0f;
+        } else {
+            g_hudKmh = 0.0f;
+        }
 
         // Track live yaw rate (rad/s) for smooth corner-aware Nitro/Boost
         Mat3 curMat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
@@ -1675,8 +1748,8 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         g_hModule = hMod;
         DisableThreadLibraryCalls(hMod);
 
-        // Pin Porsche.exe to CPU Core 0 (eliminates Win11 multi-core crashes, sound glitches & LAN desyncs!)
-        SetProcessAffinityMask(GetCurrentProcess(), 1);
+        // Enable 1ms timer resolution (main game thread is pinned to Core 0 in hkThrashPageFlip
+        // so GPU driver worker threads & audio stay free across all CPU cores for 165+ FPS!)
         if (timeBeginPeriod(1) == TIMERR_NOERROR) g_timerActive = true;
 
         enable_dpi_awareness();
@@ -1689,6 +1762,7 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
             dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 500) {
             g_refreshHz = static_cast<int>(dm.dmDisplayFrequency);
         }
+        g_gpuPref = read_gpu_pref();
         std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Win11 HD + %dHz Ready!", g_refreshHz);
         g_cx = g_deskW / 2;
         g_cy = g_deskH / 2;

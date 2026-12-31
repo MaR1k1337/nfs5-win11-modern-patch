@@ -46,7 +46,31 @@ static bool inject_dll(HANDLE hProc, const wchar_t* dllPath) {
     return exitCode != 0;
 }
 
-int wmain() {
+static void apply_gpu_pref_if_requested(const wchar_t* exePath, int reqMode) {
+    // reqMode: -1 = keep user's current choice (default), 0 = Auto, 1 = iGPU (Eco/Battery), 2 = dGPU (High Perf)
+    if (reqMode < 0) return;
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\DirectX\\UserGpuPreferences",
+                        0, nullptr, 0, KEY_SET_VALUE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+        if (reqMode == 1 || reqMode == 2) {
+            const wchar_t* val = (reqMode == 2) ? L"GpuPreference=2;" : L"GpuPreference=1;";
+            RegSetValueExW(hKey, exePath, 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(val),
+                           static_cast<DWORD>((wcslen(val) + 1) * sizeof(wchar_t)));
+        } else {
+            RegDeleteValueW(hKey, exePath);
+        }
+        RegCloseKey(hKey);
+    }
+}
+
+int wmain(int argc, wchar_t* argv[]) {
+    int reqGpu = -1;
+    for (int i = 1; i < argc; ++i) {
+        if (_wcsicmp(argv[i], L"--igpu") == 0 || _wcsicmp(argv[i], L"-igpu") == 0) reqGpu = 1;
+        else if (_wcsicmp(argv[i], L"--dgpu") == 0 || _wcsicmp(argv[i], L"-dgpu") == 0) reqGpu = 2;
+        else if (_wcsicmp(argv[i], L"--auto") == 0 || _wcsicmp(argv[i], L"-auto") == 0) reqGpu = 0;
+    }
     wchar_t dir[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, dir, MAX_PATH);
     wchar_t* slash = wcsrchr(dir, L'\\');
@@ -62,6 +86,8 @@ int wmain() {
         Sleep(2500);
         return 1;
     }
+
+    apply_gpu_pref_if_requested(exePath, reqGpu);
 
     DWORD pid = find_porsche_pid();
     if (pid == 0) {
