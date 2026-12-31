@@ -26,7 +26,7 @@
 
 **Need for Speed: Porsche Unleashed** (also known as *Need for Speed: Porsche 2000*) suffers from numerous engine, graphics, memory, and DirectPlay bugs on modern Windows 10/11 systems — including black-screen intro videos, instant crashes on clicking **Continue**, sun lens-flare crashes, broken 125%/150% DPI scaling, multi-core stutters, and slow fullscreen mode switching.
 
-This project provides a **zero-dependency, native C++ x86 DLL + 1-click launcher** (`nfs5_loader.exe` + `nfs5_internal.dll`) that patches the game in memory from frame 0 without permanently modifying `Porsche.exe` or `dx7z.dll`, plus an optional toggleable HUD with Freecam, Car Flight, Noclip, On-Rails Autopilot, and Turbo Nitro.
+This project provides a **zero-dependency, native C++ x86 DLL + 1-click launcher** (`nfs5_loader.exe` + `nfs5_internal.dll`) that patches the game in memory from frame 0 without permanently modifying `Porsche.exe` or `dx7z.dll`, plus an optional toggleable HUD with Freecam, Car Flight, On-Rails Autopilot, and Smooth Grip-Stabilized Nitro.
 
 > **Target Build:** *Need for Speed: Porsche Unleashed* — PowerUpdate v3.5+ (`Porsche.exe`, `Drivers\dx7z.dll`).
 
@@ -58,12 +58,11 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 | :--- | :--- | :--- |
 | **`INSERT`** | Toggle HUD | Show or hide the compact top-left overlay |
 | **`F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
-| **`F2`** | Noclip | Disables wall/ground collision pushback (x87 FPU-safe `fstp st(0)` patch at `0x494299`/`A9`/`B9`) |
 | **`F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
 | **`F4`** | On-Rails Autopilot | 3D track-spline rail follower with zero drift, curvature-adaptive speed, and automatic opponent overtaking |
-| **`X`** *(hold)* | Instant Nitro | Safe forward speed boost (`≤ 370 km/h` cap to prevent physics/RPM overflow; moved off `V` to avoid camera conflict) |
-| **`F8`** | Speed Boost Toggle | Continuous boosted acceleration with lateral drift damping |
-| **`PgUp` / `PgDn`** | Boost Power | Adjust Autopilot & Boost multiplier (`1.0×` – `2.5×`) |
+| **`X`** *(hold)* | Smooth Nitro | Progressive grip-stabilized acceleration (aligns velocity with steering to prevent spinouts; pauses on brake) |
+| **`F8`** | Speed Boost Toggle | Continuous smooth boost with active anti-drift grip lock and turn-rate throttling |
+| **`PgUp` / `PgDn`** or **`+` / `-`** | Speed / Boost Power | Adjust Autopilot & Boost speed (`0.4×` – `2.0×`, ~`75`–`380 km/h`) |
 | **`F5` / `F6`** | Save / Load Position | Save current car position & orientation and teleport back anytime |
 | **`F7`** | Teleport to Cam / Hop | Teleports car to Freecam position (or hops `+15 m` up if Freecam is off) |
 | **`F10`** | Clean Unload | Restores all hooks, patches, timers, and unloads `nfs5_internal.dll` safely |

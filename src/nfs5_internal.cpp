@@ -14,13 +14,13 @@
 //  7. gimme.dll crash blocker (fixes classic Win10/11 crash at gimme.dll+0x1055E0 on Menu Continue!)
 //  8. FEComboBox NULL-accessor crash guard (fixes 0x004C50DA crash in FE menus!)
 //  9. dx7z.dll _THRASH_readrect/_THRASH_writerect bounds guard (fixes 0x600150DD sun lens flare crash!)
-// 10. Eliminates black letterbox bars (WIDESCREEN=0) + fixed Noclip FPU-pop addresses (0x494299/A9/B9)
+// 10. Eliminates black letterbox bars (WIDESCREEN=0)
 //
 // Mod Features:
-//  - F1: Mouse-Steered Smooth Car Flight | F2: Noclip | F3: 360 Mouse Freecam
-//  - F4: On-Rails 3D Track Spline Autopilot (zero drift, automatic overtaking, curvature-adaptive max speed)
-//  - X (hold) / F8 (toggle): Safe Turbo Nitro / Speed Boost (moved off 'V' to avoid NFS5 camera key conflict!)
-//  - PgUp/PgDn: Boost power | F5/F6/F7: Teleport | INSERT: Compact Double-Buffered HUD | F10: Clean Unload
+//  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
+//  - F4: On-Rails 3D Track Spline Autopilot (zero drift, automatic overtaking, wide PgUp/PgDn / +/- speed control)
+//  - X (hold) / F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
+//  - PgUp/PgDn or +/-: Speed/Power (0.4x - 2.0x) | F5/F6/F7: Teleport | INSERT: Compact HUD | F10: Clean Unload
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -79,18 +79,6 @@ constexpr uint8_t   ORIG_COMBO_CALL[5]       = { 0xE8, 0x51, 0x81, 0xFF, 0xFF };
 constexpr uintptr_t ADDR_MOVIE_MODE_LOAD     = 0x004DC1CC;
 constexpr uint8_t   ORIG_MOVIE_MODE[4]       = { 0x8B, 0x4C, 0x24, 0x34 };
 constexpr uint8_t   PATCH_MOVIE_THRASH[4]    = { 0x31, 0xC9, 0x41, 0x90 };
-
-struct PatchSite {
-    uintptr_t addr;
-    uint8_t   orig[6];
-};
-// Live-verified exact addresses of fstp dword ptr [ebx+330h/334h/338h] in Porsche.exe!
-constexpr PatchSite NOCLIP_SITES[3] = {
-    { 0x00494299, { 0xD9, 0x9B, 0x30, 0x03, 0x00, 0x00 } },
-    { 0x004942A9, { 0xD9, 0x9B, 0x34, 0x03, 0x00, 0x00 } },
-    { 0x004942B9, { 0xD9, 0x9B, 0x38, 0x03, 0x00, 0x00 } },
-};
-bool g_noclipPatched[3] = { false, false, false };
 
 // dx7z.dll relative offsets (verified byte-for-byte from Drivers\dx7z.dll)
 constexpr uintptr_t DX7_OFF_IS_WINDOWED      = 0x18728;
@@ -352,12 +340,11 @@ bool g_borderlessEnabled = true;
 
 volatile bool  g_menuOpen    = true;
 volatile bool  g_fly         = false;
-volatile bool  g_noclip      = false;
 volatile bool  g_freecam     = false;
 volatile bool  g_autopilot   = false;
 volatile bool  g_speedBoost  = false;
 volatile bool  g_nitroHeld   = false;
-volatile float g_boostPower  = 1.40f;
+volatile float g_boostPower  = 1.00f;
 
 volatile bool  g_reqInitFly    = false;
 volatile bool  g_reqInitCam    = false;
@@ -387,6 +374,8 @@ int   g_autoSlice = -1;
 int   g_autoDir = 1;
 float g_autoLane = 0.0f;
 float g_autoSpeedMs = 0.0f;
+Vec3  g_prevCarFwd = { 0, 0, 1 };
+bool  g_hasPrevFwd = false;
 
 LARGE_INTEGER g_qpcFreq = {}, g_qpcLast = {};
 HFONT g_fontTitle = nullptr, g_fontBody = nullptr, g_fontBold = nullptr, g_fontSmall = nullptr;
@@ -431,7 +420,7 @@ static void enforce_borderless_window(HWND hwnd) {
 }
 
 static void scale_menu_point(LONG& x, LONG& y) {
-    if (!g_dx7Patched || !g_hDx7 || g_inRace || g_freecam || g_fly || g_noclip) return;
+    if (!g_dx7Patched || !g_hDx7 || g_inRace || g_freecam || g_fly) return;
     uint32_t rw = *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(g_hDx7) + DX7_OFF_SURF_WIDTH);
     uint32_t rh = *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(g_hDx7) + DX7_OFF_SURF_HEIGHT);
     if (rw >= 320 && rh >= 240 && (static_cast<int>(rw) != g_deskW || static_cast<int>(rh) != g_deskH)) {
@@ -476,7 +465,7 @@ static void attach_game_hwnd(HWND hwnd) {
 
 BOOL WINAPI hkGetCursorPos(LPPOINT lpPoint) {
     BOOL ok = g_origGetCursorPos ? g_origGetCursorPos(lpPoint) : GetCursorPos(lpPoint);
-    if (ok && lpPoint && !g_unloading && g_dx7Patched && !g_inRace && !g_freecam && !g_fly && !g_noclip) {
+    if (ok && lpPoint && !g_unloading && g_dx7Patched && !g_inRace && !g_freecam && !g_fly) {
         scale_menu_point(lpPoint->x, lpPoint->y);
     }
     return ok;
@@ -652,29 +641,6 @@ static int find_closest_slice(const TrackSlice* slices, int count, const Vec3& p
     return best;
 }
 
-static void set_noclip(bool enable) {
-    if (enable == g_noclip) return;
-    if (enable) {
-        // Must pop x87 FPU stack (DD D8 = fstp st(0)) instead of raw NOPs to prevent FPU stack overflow!
-        const uint8_t popNops[6] = { 0xDD, 0xD8, 0x90, 0x90, 0x90, 0x90 };
-        for (int i = 0; i < 3; ++i) {
-            if (std::memcmp(reinterpret_cast<void*>(NOCLIP_SITES[i].addr), NOCLIP_SITES[i].orig, 6) == 0) {
-                if (write_mem(NOCLIP_SITES[i].addr, popNops, 6))
-                    g_noclipPatched[i] = true;
-            }
-        }
-        g_noclip = true;
-    } else {
-        for (int i = 0; i < 3; ++i) {
-            if (g_noclipPatched[i]) {
-                write_mem(NOCLIP_SITES[i].addr, NOCLIP_SITES[i].orig, 6);
-                g_noclipPatched[i] = false;
-            }
-        }
-        g_noclip = false;
-    }
-}
-
 // ---------------------------------------------------------------------------
 // On-Rails 3D Spline Autopilot (ZERO drift, automatic overtaking!)
 // ---------------------------------------------------------------------------
@@ -749,10 +715,12 @@ static void step_on_rails_autopilot(uint8_t* car, float dt) {
     };
 
     float align    = clampf(dot3(tanNow, tanFar), 0.0f, 1.0f);
-    float baseKmh  = 175.0f + 135.0f * (align * align);
-    float targetMs = clampf((baseKmh * g_boostPower) / 3.6f, 20.0f, 108.0f); // safe cap ~390 km/h (no RPM/physics overflow!)
+    // Wide, clearly noticeable speed scaling across 0.4x..2.0x without premature cap saturation:
+    //   0.4x -> 50..76 km/h | 1.0x -> 120..190 km/h | 1.5x -> 180..285 km/h | 2.0x -> 240..380 km/h
+    float baseKmh  = 120.0f + 70.0f * (align * align);
+    float targetMs = clampf((baseKmh * g_boostPower) / 3.6f, 14.0f, 106.0f);
 
-    float accelRate = (targetMs > g_autoSpeedMs) ? (34.0f * g_boostPower) : 55.0f;
+    float accelRate = (targetMs > g_autoSpeedMs) ? (22.0f + 16.0f * g_boostPower) : 52.0f;
     if (g_autoSpeedMs < targetMs)
         g_autoSpeedMs = (g_autoSpeedMs + accelRate * dt > targetMs) ? targetMs : (g_autoSpeedMs + accelRate * dt);
     else
@@ -789,37 +757,49 @@ static void step_on_rails_autopilot(uint8_t* car, float dt) {
     *reinterpret_cast<int32_t*>(car + OFF_CAR_STEER) = 0;
 }
 
-// Safe Nitro / Speed Boost (clamped to <=370 km/h so physics/RPM tables never crash on classic cars!)
-static void apply_manual_boost(uint8_t* car, float dt, float power, float maxKmh) {
+// Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, full steering control!)
+static void apply_manual_boost(uint8_t* car, float dt, float power, float baseAccel, float maxKmh, float turnRate) {
     Vec3 vel = *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL);
     Mat3 mat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
     if (!is_finite3(vel) || !is_finite3(mat.f) || !is_finite3(mat.r)) return;
     if (len3(mat.f) < 0.8f || len3(mat.r) < 0.8f) return;
 
-    float fwdSpeed = dot3(vel, mat.f);
-    float latSpeed = dot3(vel, mat.r);
-    float maxMs    = clampf(maxKmh, 100.0f, 370.0f) / 3.6f;
-
-    if (std::fabs(latSpeed) > 0.3f) {
-        float damp = clampf(dt * 8.0f, 0.0f, 0.45f);
-        vel.x -= mat.r.x * latSpeed * damp;
-        vel.z -= mat.r.z * latSpeed * damp;
+    // Active Grip Lock: align horizontal velocity smoothly with the car's nose so turning never spins out!
+    Vec3 fh = { mat.f.x, 0.0f, mat.f.z };
+    float fhLen = std::sqrt(fh.x * fh.x + fh.z * fh.z);
+    if (fhLen > 0.2f) {
+        fh.x /= fhLen;
+        fh.z /= fhLen;
+        float hFwd = vel.x * fh.x + vel.z * fh.z;
+        if (hFwd > 1.5f) {
+            float hSpd = std::sqrt(vel.x * vel.x + vel.z * vel.z);
+            float grip = clampf(dt * 26.0f, 0.0f, 0.85f);
+            vel.x += (fh.x * hSpd - vel.x) * grip;
+            vel.z += (fh.z * hSpd - vel.z) * grip;
+        }
     }
-    if (fwdSpeed < maxMs) {
-        float accel = 26.0f * clampf(power, 1.0f, 2.5f) * dt;
+
+    // Pause forward thrust while braking or reversing; throttle down smoothly during sharp turns
+    uint8_t brake = *reinterpret_cast<volatile uint8_t*>(car + OFF_CAR_BRAKE);
+    float fwdSpeed = dot3(vel, mat.f);
+    float maxMs    = clampf(maxKmh, 90.0f, 360.0f) / 3.6f;
+
+    if (brake <= 10 && fwdSpeed >= -0.5f && fwdSpeed < maxMs) {
+        float turnThrottle = clampf(1.0f - turnRate * 0.55f, 0.20f, 1.0f);
+        float accel = baseAccel * clampf(power, 0.4f, 2.0f) * turnThrottle * dt;
         if (fwdSpeed + accel > maxMs) accel = maxMs - fwdSpeed;
         if (accel > 0.0f) {
             vel.x += mat.f.x * accel;
             vel.z += mat.f.z * accel;
         }
     }
-    if (is_finite3(vel) && len3(vel) < 120.0f) {
+    if (is_finite3(vel) && len3(vel) < 110.0f) {
         *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL) = vel;
     }
 }
 
 void __fastcall hkAIHighHumanExecute(void* thisPtr, void* /*edx*/) {
-    if (!g_unloading && g_autopilot && !g_fly && !g_noclip) return;
+    if (!g_unloading && g_autopilot && !g_fly) return;
     g_origAIHumanExec(thisPtr);
 }
 
@@ -918,7 +898,7 @@ static void draw_row(HDC hdc, int y, const char* key, const char* label, const c
     if (badge && badge[0]) {
         SelectObject(hdc, g_fontBold);
         SetTextColor(hdc, badgeCol);
-        RECT br = { 215, y, 298, y + 16 };
+        RECT br = { 210, y, 304, y + 16 };
         DrawTextA(hdc, badge, -1, &br, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
         SelectObject(hdc, g_fontBody);
     }
@@ -975,13 +955,12 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         int y = 33, dy = 17;
         draw_row(memDC, y, "F1",      "Fly Car (Mouse+WASD)",  g_fly ? "ON" : "OFF", g_fly ? cOn : cOff, g_fly); y += dy;
-        draw_row(memDC, y, "F2",      "Noclip (No Walls)",     g_noclip ? "ON" : "OFF", g_noclip ? cOn : cOff, g_noclip); y += dy;
         draw_row(memDC, y, "F3",      "Freecam (Mouse+IJKL)",  g_freecam ? "ON" : "OFF", g_freecam ? cOn : cOff, g_freecam); y += dy;
         char autoBuf[24];
         std::snprintf(autoBuf, sizeof(autoBuf), "%s x%.1f", g_autopilot ? "RAILS" : "OFF", g_boostPower);
-        draw_row(memDC, y, "F4",      "Autopilot (PgUp/Dn)",   autoBuf, g_autopilot ? cOn : cOff, g_autopilot); y += dy;
+        draw_row(memDC, y, "F4",      "Autopilot (PgUp/Dn +-)", autoBuf, g_autopilot ? cOn : cOff, g_autopilot); y += dy;
         const char* bTxt = g_nitroHeld ? "NITRO!" : (g_speedBoost ? "ON" : "OFF");
-        draw_row(memDC, y, "X / F8",  "Speed Boost / Nitro",   bTxt, g_nitroHeld ? cHot : (g_speedBoost ? cOn : cOff), g_nitroHeld || g_speedBoost); y += dy;
+        draw_row(memDC, y, "X / F8",  "Smooth Nitro (Grip)",   bTxt, g_nitroHeld ? cHot : (g_speedBoost ? cOn : cOff), g_nitroHeld || g_speedBoost); y += dy;
         draw_row(memDC, y, "F5 / F6", "Save / Load Teleport",  g_hasSavedTp ? "SAVED" : "-", g_hasSavedTp ? cOn : cOff, g_hasSavedTp); y += dy;
         draw_row(memDC, y, "F7 / F10","TP->Cam / Unload",      g_dx7Patched ? "1080p" : "", cOn, false); y += dy + 4;
 
@@ -1020,7 +999,7 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     g_fontBold  = CreateFontA(13, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Segoe UI");
     g_fontSmall = CreateFontA(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Consolas");
 
-    constexpr int W = 308, H = 186;
+    constexpr int W = 314, H = 169;
     g_overlayHwnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         wc.lpszClassName, "", WS_POPUP,
@@ -1066,12 +1045,6 @@ static DWORD WINAPI OverlayThread(LPVOID) {
             play_tone(g_fly ? 1050 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_fly ? "Fly ON (Mouse+WASD)" : "Fly OFF");
         }
-        if (keys.pressed(VK_F2)) {
-            set_noclip(!g_noclip);
-            if (g_noclip) { g_autopilot = false; g_speedBoost = false; g_reqInitFly = true; }
-            play_tone(g_noclip ? 1050 : 600, 45);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_noclip ? "Noclip ON (Mouse+WASD)" : "Noclip OFF");
-        }
         if (keys.pressed(VK_F3)) {
             g_freecam = !g_freecam;
             if (g_freecam) g_reqInitCam = true;
@@ -1080,25 +1053,25 @@ static DWORD WINAPI OverlayThread(LPVOID) {
         }
         if (keys.pressed(VK_F4)) {
             g_autopilot = !g_autopilot;
-            if (g_autopilot) { g_fly = false; set_noclip(false); g_reqInitAuto = true; }
+            if (g_autopilot) { g_fly = false; g_reqInitAuto = true; }
             play_tone(g_autopilot ? 1220 : 600, 45);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_autopilot ? "On-Rails Autopilot ON!" : "Autopilot OFF");
+            std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_autopilot ? "Autopilot ON (x%.1f)" : "Autopilot OFF", g_boostPower);
         }
         if (keys.pressed(VK_F8)) {
             g_speedBoost = !g_speedBoost;
-            if (g_speedBoost) { g_fly = false; set_noclip(false); }
+            if (g_speedBoost) { g_fly = false; }
             play_tone(g_speedBoost ? 1350 : 600, 45);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_speedBoost ? "Speed Boost ON" : "Speed Boost OFF");
+            std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_speedBoost ? "Smooth Boost ON (x%.1f)" : "Smooth Boost OFF", g_boostPower);
         }
-        if (keys.pressed(VK_PRIOR)) {
-            g_boostPower = clampf(g_boostPower + 0.10f, 1.00f, 2.50f);
+        if (keys.pressed(VK_PRIOR) || keys.pressed(VK_OEM_PLUS) || keys.pressed(VK_ADD)) {
+            g_boostPower = clampf(g_boostPower + 0.10f, 0.40f, 2.00f);
             play_tone(1320, 30);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Power: x%.1f", g_boostPower);
+            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
         }
-        if (keys.pressed(VK_NEXT)) {
-            g_boostPower = clampf(g_boostPower - 0.10f, 1.00f, 2.50f);
+        if (keys.pressed(VK_NEXT) || keys.pressed(VK_OEM_MINUS) || keys.pressed(VK_SUBTRACT)) {
+            g_boostPower = clampf(g_boostPower - 0.10f, 0.40f, 2.00f);
             play_tone(760, 30);
-            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Power: x%.1f", g_boostPower);
+            std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
         }
         if (keys.pressed(VK_F5) && inRace) { g_reqTpSave = true; play_tone(950, 35, 1250, 35); }
         if (keys.pressed(VK_F6) && inRace && g_hasSavedTp) { g_reqTpLoad = true; play_tone(1250, 35, 950, 35); }
@@ -1141,13 +1114,11 @@ static DWORD WINAPI OverlayThread(LPVOID) {
 
     play_tone(920, 55, 480, 85);
     g_autopilot = false; g_speedBoost = false; g_freecam = false; g_fly = false;
-    set_noclip(false);
     restore_all_hooks();
 
     Sleep(160);
     if (g_trampoline) { VirtualFree(g_trampoline, 0, MEM_RELEASE); g_trampoline = nullptr; }
     FreeLibraryAndExitThread(g_hModule, 0);
-    return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,6 +1147,7 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
         g_autoSlice = -1;
         g_flyVel = { 0, 0, 0 };
         g_nitroHeld = false;
+        g_hasPrevFwd = false;
     }
     g_wasInRace = inRace;
 
@@ -1210,7 +1182,19 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
         Vec3 curVel = *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL);
         if (is_finite3(curVel)) g_hudKmh = len3(curVel) * 3.6f;
 
-        if (g_fly || g_noclip) {
+        // Track live yaw rate (rad/s) for smooth corner-aware Nitro/Boost
+        Mat3 curMat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
+        float turnRate = 0.0f;
+        if (is_finite3(curMat.f)) {
+            if (g_hasPrevFwd && is_finite3(g_prevCarFwd)) {
+                float c = clampf(dot3(g_prevCarFwd, curMat.f), -1.0f, 1.0f);
+                turnRate = std::acos(c) / dt;
+            }
+            g_prevCarFwd = curMat.f;
+            g_hasPrevFwd = true;
+        }
+
+        if (g_fly) {
             Vec3 pos = *reinterpret_cast<Vec3*>(car + OFF_CAR_POS);
             Mat3 mat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
             if (g_reqInitFly) {
@@ -1258,13 +1242,13 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
             g_nitroHeld = false;
             step_on_rails_autopilot(car, dt);
         } else {
-            // Instant Nitro on [X] (does NOT conflict with NFS5's built-in 'V' camera key!)
+            // Smooth Grip-Stabilized Nitro on [X] / continuous Boost on [F8]
             bool nitro = is_down('X');
             g_nitroHeld = nitro;
             if (nitro || g_speedBoost) {
-                float pwr = nitro ? (g_boostPower * 1.35f) : g_boostPower;
-                float cap = nitro ? (290.0f * g_boostPower) : (260.0f * g_boostPower);
-                apply_manual_boost(car, dt, pwr, cap);
+                float baseAccel = nitro ? 14.0f : 10.0f;
+                float cap = nitro ? (175.0f + 90.0f * g_boostPower) : (150.0f + 75.0f * g_boostPower);
+                apply_manual_boost(car, dt, g_boostPower, baseAccel, cap, turnRate);
             }
         }
     }
