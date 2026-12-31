@@ -2,7 +2,7 @@
 
 # 🏎️ NFS: Porsche Unleashed — Win11 Modern Patch & Mod
 
-**Native x86 Windows 10/11 compatibility fix, true Borderless Full HD (1920×1080), video/crash fixes, Wi-Fi LAN setup, and sandbox trainer for *Need for Speed: Porsche Unleashed* (2000).**
+**Native x86 Windows 10/11 compatibility fix, High-Refresh FPS Unlock (144/165/240 Hz+), true Borderless Full HD (1920×1080), video/crash fixes, Wi-Fi LAN setup, and sandbox trainer for *Need for Speed: Porsche Unleashed* (2000).**
 
 [![Release](https://img.shields.io/github/v/release/MaR1k1337/nfs5-win11-modern-patch?style=for-the-badge&color=2ea44f&label=Release)](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white)](#installation)
@@ -39,6 +39,8 @@ All engine fixes activate automatically on launch via `nfs5_loader.exe`:
 | Fix | Problem on Windows 10/11 | Solution |
 | :--- | :--- | :--- |
 | **True Borderless 1920×1080** | Slow fullscreen mode-switching, alt-tab freezes, black letterbox bars | Forces `dx7z.dll` native windowed mode inside a borderless desktop window with hardware-stretched `_THRASH_pageflip` and `WIDESCREEN=0` |
+| **High-Refresh FPS Unlock (165 Hz+)** | Legacy Win11 `ddraw.dll` emulates `WaitForVerticalBlank` at 60 Hz + `GetFlipStatus` 1M-iteration spin stall | Patches `_THRASH_sync(2)` (`+0x13AB`) & skips windowed `GetFlipStatus` spin (`+0x9A1D`) + hybrid QPC frame pacer auto-matched to monitor refresh rate (`60`–`500 Hz`) or Uncapped (`MAX`), with decoupled fixed-tick physics |
+| **Zero-Lag Cached HUD Overlay** | Frequent GDI allocations & `SetWindowPos` calls cause Win11 DWM micro-stutter | Pre-cached GDI offscreen bitmap/brushes, dirty-checked repaints (`≤ 10 Hz`, `0 Hz` when hidden), and live FPS counter |
 | **Intro Videos & Loading Screen** | Black screen during EA/Porsche `.mad` movies & startup splash | Patches `dx7z.dll` backbuffer sizing (`0x33AB`/`0x33AF`) to respect requested `640×480` surfaces and forces `THRASH` 3D quad video rendering (`0x004DC1CC`) instead of deprecated Win11 DirectDraw YUV Overlay |
 | **Menu Mouse Alignment** | Cursor clicks miss buttons when `640×480` menu is stretched to `1080p` | Automatic `WM_MOUSE*` & `GetCursorPos` coordinate scaling in menus |
 | **`gimme.dll` Continue Crash** | Instant `0xC0000005` crash at `gimme.dll+0x1055E0` when selecting a profile | Blocks `gimme.dll` via `LoadLibraryA` IAT hook (cleanly skipped by `Porsche.exe` at `0x004DBE11`) |
@@ -59,9 +61,10 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 | **`INSERT`** | Toggle HUD | Show or hide the compact top-left overlay |
 | **`F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
 | **`F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
-| **`F4`** | On-Rails Autopilot | 3D track-spline rail follower with zero drift, curvature-adaptive speed, and automatic opponent overtaking |
+| **`F4`** | Active Road-Graph Autopilot | Uses `Porsche.exe`'s native `Track::AdvanceSlice` (`0x004817D0`) junction/segment graph to follow open circuits across multi-branch tracks without ever hitting closed-off barriers, with zero drift and overtaking |
 | **`X`** *(hold)* | Smooth Nitro | Progressive grip-stabilized acceleration (aligns velocity with steering to prevent spinouts; pauses on brake) |
 | **`F8`** | Speed Boost Toggle | Continuous smooth boost with active anti-drift grip lock and turn-rate throttling |
+| **`F9`** | FPS Mode | Cycles **`Monitor Hz`** (auto-detected, e.g. `165 Hz`) → **`MAX` (Uncapped)** → **`60 Hz`** |
 | **`PgUp` / `PgDn`** or **`+` / `-`** | Speed / Boost Power | Adjust Autopilot & Boost speed (`0.4×` – `2.0×`, ~`75`–`380 km/h`) |
 | **`F5` / `F6`** | Save / Load Position | Save current car position & orientation and teleport back anytime |
 | **`F7`** | Teleport to Cam / Hop | Teleports car to Freecam position (or hops `+15 m` up if Freecam is off) |
@@ -71,7 +74,7 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.1.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.3.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
 2. Extract all files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`

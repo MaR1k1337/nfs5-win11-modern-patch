@@ -1,26 +1,28 @@
 // src/nfs5_internal.cpp
-// x86 (32-bit) Internal DLL v10 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
+// x86 (32-bit) Internal DLL v1.0.3 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
 //
 // Complete Windows 11 Engine Fixes (active from frame 0 via nfs5_loader.exe):
 //  1. Single-Core CPU Affinity (eliminates multi-core Win11 crashes, audio glitches & LAN desyncs!)
 //  2. High-Resolution 1ms Timer (timeBeginPeriod(1) for silky-smooth frame pacing)
-//  3. True Requested Backbuffer Sizing in dx7z.dll (0x33AB/0x33AF NOPed -> 640x480 backbuffer for
+//  3. High-Refresh FPS Unlocker & Hybrid QPC Frame Pacer (removes dx7z.dll 60Hz WaitForVerticalBlank
+//     & GetFlipStatus spin-wait; auto-matches monitor refresh rate e.g. 165Hz/144Hz/240Hz or MAX!)
+//  4. True Requested Backbuffer Sizing in dx7z.dll (0x33AB/0x33AF NOPed -> 640x480 backbuffer for
 //     Intro Movies, Loading Screen Animation & Menu, native resolution for Race, hardware-stretched
 //     to full 1920x1080 borderless window by _THRASH_pageflip!)
-//  4. Intro / Era / Chronicle .mad Video Playback Fix (forces THRASH 3D quad renderer at 0x004DC1CC
+//  5. Intro / Era / Chronicle .mad Video Playback Fix (forces THRASH 3D quad renderer at 0x004DC1CC
 //     instead of broken Win11 DirectDraw YUV Overlay -> ALL 12 .mad movies + loading animation visible!)
-//  5. High-DPI Awareness (fixes 125%/150% laptop scaling cropping 1920x1080)
-//  6. GlobalMemoryStatus 512MB cap (fixes >2GB RAM blurry textures / crashes)
-//  7. gimme.dll crash blocker (fixes classic Win10/11 crash at gimme.dll+0x1055E0 on Menu Continue!)
-//  8. FEComboBox NULL-accessor crash guard (fixes 0x004C50DA crash in FE menus!)
-//  9. dx7z.dll _THRASH_readrect/_THRASH_writerect bounds guard (fixes 0x600150DD sun lens flare crash!)
-// 10. Eliminates black letterbox bars (WIDESCREEN=0)
+//  6. High-DPI Awareness (fixes 125%/150% laptop scaling cropping 1920x1080)
+//  7. GlobalMemoryStatus 512MB cap (fixes >2GB RAM blurry textures / crashes)
+//  8. gimme.dll crash blocker (fixes classic Win10/11 crash at gimme.dll+0x1055E0 on Menu Continue!)
+//  9. FEComboBox NULL-accessor crash guard (fixes 0x004C50DA crash in FE menus!)
+// 10. dx7z.dll _THRASH_readrect/_THRASH_writerect bounds guard (fixes 0x600150DD sun lens flare crash!)
+// 11. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
 // Mod Features:
 //  - F1: Mouse-Steered Smooth Car Flight | F3: 360 Mouse Freecam
-//  - F4: On-Rails 3D Track Spline Autopilot (zero drift, automatic overtaking, wide PgUp/PgDn / +/- speed control)
+//  - F4: Active Road-Graph On-Rails Autopilot (uses Porsche.exe Track::AdvanceSlice 0x4817D0 + PgUp/PgDn / +/- speed)
 //  - X (hold) / F8 (toggle): Smooth Grip-Stabilized Nitro / Speed Boost (zero spinout, auto-throttles in turns)
-//  - PgUp/PgDn or +/-: Speed/Power (0.4x - 2.0x) | F5/F6/F7: Teleport | INSERT: Compact HUD | F10: Clean Unload
+//  - F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | F5/F6/F7: Teleport | INSERT: HUD | F10: Clean Unload
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -36,9 +38,11 @@ namespace {
 // Live-verified static addresses & offsets (Porsche.exe PowerUpdate v3.5+)
 // ---------------------------------------------------------------------------
 constexpr uintptr_t ADDR_LOCAL_CAR_IDX       = 0x0065741C;
+constexpr uintptr_t ADDR_TRACK_REVERSED      = 0x00657430;
 constexpr uintptr_t ADDR_CARS_TOTAL_NUM      = 0x005E8B58;
 constexpr uintptr_t ADDR_CARS_LIST           = 0x005E8B34;
 constexpr uintptr_t ADDR_TRACK_SLICE_PTR     = 0x00628BC0;
+constexpr uintptr_t ADDR_TRACK_ADVANCE_SLICE = 0x004817D0;
 constexpr uintptr_t ADDR_SCREEN_WIDTH        = 0x00619784;
 constexpr uintptr_t ADDR_SCREEN_HEIGHT       = 0x00619788;
 constexpr uintptr_t ADDR_OPT_WIDTH           = 0x00657A48;
@@ -50,6 +54,7 @@ constexpr uintptr_t ADDR_AIHIGH_HUMAN_VT0    = 0x005B2544;
 constexpr uintptr_t ADDR_AIHIGH_HUMAN_EXEC   = 0x00405690;
 
 // Car_tObj live-verified offsets
+constexpr uintptr_t OFF_CAR_SLICE            = 0x008;
 constexpr uintptr_t OFF_CAR_POS              = 0x330;
 constexpr uintptr_t OFF_CAR_VEL              = 0x33C;
 constexpr uintptr_t OFF_CAR_ORIENT           = 0x364;
@@ -86,6 +91,10 @@ constexpr uintptr_t DX7_OFF_SET_WIN_MOV      = 0x5998;  // 8B 9C 24 7C 01 00 00 
 constexpr uintptr_t DX7_OFF_BACKBUF_JNE1     = 0x33AB;  // 75 26 -> 90 90 (use requested [esi] width/height!)
 constexpr uintptr_t DX7_OFF_BACKBUF_JNE2     = 0x33AF;  // 75 22 -> 90 90 (fixes off-screen movies & loading!)
 constexpr uintptr_t DX7_OFF_BLT_BRANCH       = 0x9B36;  // 75 57 -> 90 90 (always stretch-blit to GetClientRect!)
+constexpr uintptr_t DX7_OFF_SYNC_VBLANK      = 0x13AB;  // A1 20 8E 05 60 -> 33 C0 C2 04 00 (skip 60Hz Win11 WaitForVerticalBlank!)
+constexpr uintptr_t DX7_OFF_PAGEFLIP_JMP     = 0x136D;  // E9 8E 86 00 00 -> hook _THRASH_pageflip tail jmp to +0x9A00!
+constexpr uintptr_t DX7_OFF_PAGEFLIP_INNER   = 0x9A00;
+constexpr uintptr_t DX7_OFF_SKIP_FLIPSTAT    = 0x9A1D;  // 0F 85 D3 00 00 00 -> 0F 85 07 01 00 00 (skip GetFlipStatus 1M spin loop!)
 constexpr uintptr_t DX7_OFF_SURF_WIDTH       = 0x5A660;
 constexpr uintptr_t DX7_OFF_SURF_HEIGHT      = 0x5A4D4;
 constexpr uintptr_t DX7_OFF_READRECT_CALL    = 0x1E7B;  // e8 50 2a 00 00 -> call +0x48D0 (_THRASH_readrect@24)
@@ -278,12 +287,72 @@ void __fastcall hkComboBoxBaseInit(uint8_t* comboBox, void* /*edx*/) {
     }
 }
 
-// Live Blt source dimensions read directly by patched dx7z.dll!
-// Stretches 640x480 Menu/Loading cleanly to full 1920x1080, and 1920x1080 Race 1:1!
+// Live Blt source dimensions & FPS unlocker / pacer state
 int  g_deskW = 1920, g_deskH = 1080;
+int  g_refreshHz = 60;
+volatile int  g_fpsMode = 0; // 0 = Auto Monitor Hz (e.g. 165Hz), 1 = Uncapped (MAX), 2 = 60 FPS
+volatile int  g_liveFps = 0;
 bool g_dx7BackbufPatched  = false;
 bool g_dx7ReadRectHooked  = false;
 bool g_dx7WriteRectHooked = false;
+bool g_dx7VblankPatched   = false;
+bool g_dx7FlipStatPatched = false;
+bool g_dx7PageFlipHooked  = false;
+
+using ThrashPageFlipFn = int(__stdcall*)();
+ThrashPageFlipFn g_origThrashPageFlipInner = nullptr;
+LARGE_INTEGER g_qpcFreq      = {};
+LARGE_INTEGER g_qpcLast      = {};
+LARGE_INTEGER g_pfNextTarget = {};
+LARGE_INTEGER g_pfFpsStart   = {};
+int           g_pfFrameCount = 0;
+
+int __stdcall hkThrashPageFlip() {
+    int ret = g_origThrashPageFlipInner ? g_origThrashPageFlipInner() : 1;
+    if (g_unloading) return ret;
+
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (g_qpcFreq.QuadPart > 0) {
+        // Measure live FPS every ~500ms
+        ++g_pfFrameCount;
+        if (g_pfFpsStart.QuadPart == 0) {
+            g_pfFpsStart = now;
+        } else {
+            LONGLONG elapsed = now.QuadPart - g_pfFpsStart.QuadPart;
+            if (elapsed >= g_qpcFreq.QuadPart / 2) {
+                g_liveFps = static_cast<int>((static_cast<double>(g_pfFrameCount) * static_cast<double>(g_qpcFreq.QuadPart)) / static_cast<double>(elapsed) + 0.5);
+                g_pfFrameCount = 0;
+                g_pfFpsStart = now;
+            }
+        }
+
+        // Hybrid Sleep + QPC spin frame pacer (matches monitor refresh rate e.g. 165Hz with zero stutter)
+        int targetHz = (g_fpsMode == 0) ? g_refreshHz : ((g_fpsMode == 2) ? 60 : 0);
+        if (targetHz > 0) {
+            LONGLONG frameTicks = g_qpcFreq.QuadPart / targetHz;
+            if (g_pfNextTarget.QuadPart == 0 || (now.QuadPart - g_pfNextTarget.QuadPart) > (frameTicks * 4)) {
+                g_pfNextTarget.QuadPart = now.QuadPart + frameTicks;
+            } else {
+                LONGLONG remain = g_pfNextTarget.QuadPart - now.QuadPart;
+                LONGLONG twoMs  = (g_qpcFreq.QuadPart * 2) / 1000;
+                while (remain > twoMs) {
+                    Sleep(1);
+                    QueryPerformanceCounter(&now);
+                    remain = g_pfNextTarget.QuadPart - now.QuadPart;
+                }
+                while (now.QuadPart < g_pfNextTarget.QuadPart) {
+                    YieldProcessor();
+                    QueryPerformanceCounter(&now);
+                }
+                g_pfNextTarget.QuadPart += frameTicks;
+            }
+        } else {
+            g_pfNextTarget.QuadPart = 0;
+        }
+    }
+    return ret;
+}
 
 using ThrashRect24Fn = int(__stdcall*)(int x, int y, int w, int h, void* buf, int flag);
 ThrashRect24Fn g_origThrashReadRect24  = nullptr;
@@ -356,7 +425,8 @@ volatile bool  g_reqTpCamOrHop = false;
 volatile bool  g_inRace      = false;
 volatile float g_hudKmh      = 0.0f;
 volatile bool  g_hasSavedTp  = false;
-char g_lastMsg[72] = "Win11 HD + Movies + Fixes OK!";
+volatile uint32_t g_msgGen   = 1;
+char g_lastMsg[72] = "Win11 HD + 165Hz Ready!";
 
 bool  g_wasInRace = false;
 Vec3  g_savedPos = {};
@@ -377,8 +447,12 @@ float g_autoSpeedMs = 0.0f;
 Vec3  g_prevCarFwd = { 0, 0, 1 };
 bool  g_hasPrevFwd = false;
 
-LARGE_INTEGER g_qpcFreq = {}, g_qpcLast = {};
-HFONT g_fontTitle = nullptr, g_fontBody = nullptr, g_fontBold = nullptr, g_fontSmall = nullptr;
+HFONT   g_fontTitle = nullptr, g_fontBody = nullptr, g_fontBold = nullptr, g_fontSmall = nullptr;
+HDC     g_hudMemDC  = nullptr;
+HBITMAP g_hudMemBmp = nullptr;
+HGDIOBJ g_hudOldBmp = nullptr;
+HBRUSH  g_brBg = nullptr, g_brAccent = nullptr, g_brSep = nullptr;
+HPEN    g_penBorder = nullptr;
 
 // ---------------------------------------------------------------------------
 // Engine Fix 1: GlobalMemoryStatus 512MB Cap
@@ -573,6 +647,30 @@ static void patch_dx7z(HMODULE hDx7) {
             g_dx7WriteRectHooked = true;
     }
 
+    // 5. High-Refresh FPS Unlock: disable legacy 60Hz Win11 DirectDraw WaitForVerticalBlank (_THRASH_sync(2))
+    //    and skip the pointless 1M-iteration windowed GetFlipStatus spin-wait in _THRASH_pageflip!
+    const uint8_t expVblank[5] = { 0xA1, 0x20, 0x8E, 0x05, 0x60 };
+    if (std::memcmp(reinterpret_cast<void*>(base + DX7_OFF_SYNC_VBLANK), expVblank, 5) == 0) {
+        const uint8_t ret0[5] = { 0x33, 0xC0, 0xC2, 0x04, 0x00 }; // xor eax, eax; ret 4
+        if (write_mem(base + DX7_OFF_SYNC_VBLANK, ret0, 5, true))
+            g_dx7VblankPatched = true;
+    }
+    const uint8_t expFlipStat[6] = { 0x0F, 0x85, 0xD3, 0x00, 0x00, 0x00 };
+    if (std::memcmp(reinterpret_cast<void*>(base + DX7_OFF_SKIP_FLIPSTAT), expFlipStat, 6) == 0) {
+        const uint8_t skipSpin[6] = { 0x0F, 0x85, 0x07, 0x01, 0x00, 0x00 }; // jne +0x9B2A (straight to Blt!)
+        if (write_mem(base + DX7_OFF_SKIP_FLIPSTAT, skipSpin, 6, true))
+            g_dx7FlipStatPatched = true;
+    }
+    const uint8_t expPfJmp[5] = { 0xE9, 0x8E, 0x86, 0x00, 0x00 };
+    if (std::memcmp(reinterpret_cast<void*>(base + DX7_OFF_PAGEFLIP_JMP), expPfJmp, 5) == 0) {
+        g_origThrashPageFlipInner = reinterpret_cast<ThrashPageFlipFn>(base + DX7_OFF_PAGEFLIP_INNER);
+        uint8_t patch[5] = { 0xE9, 0, 0, 0, 0 };
+        int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&hkThrashPageFlip) - (base + DX7_OFF_PAGEFLIP_JMP + 5));
+        std::memcpy(patch + 1, &rel, 4);
+        if (write_mem(base + DX7_OFF_PAGEFLIP_JMP, patch, 5, true))
+            g_dx7PageFlipHooked = true;
+    }
+
     hook_iat(hDx7, "USER32.dll", "SetWindowPos", reinterpret_cast<void*>(&hkSetWindowPos), reinterpret_cast<void**>(&g_origDx7SetWindowPos));
     hook_iat(hDx7, "USER32.dll", "MoveWindow",   reinterpret_cast<void*>(&hkMoveWindow),   reinterpret_cast<void**>(&g_origDx7MoveWindow));
 
@@ -605,32 +703,122 @@ static uint8_t* get_player_car() {
     return reinterpret_cast<uint8_t*>(carAddr);
 }
 
-static bool get_track_slices(const TrackSlice*& outSlices, int& outCount) {
-    outSlices = nullptr; outCount = 0;
+static bool get_track_slices(uintptr_t& outTrkAddr, const TrackSlice*& outSlices, int& outCount) {
+    outTrkAddr = 0; outSlices = nullptr; outCount = 0;
     uint32_t trkAddr = *reinterpret_cast<volatile uint32_t*>(ADDR_TRACK_SLICE_PTR);
     if (trkAddr < 0x10000) return false;
     int cnt = *reinterpret_cast<int*>(trkAddr);
     uint32_t arrAddr = *reinterpret_cast<uint32_t*>(trkAddr + 0x0C);
     if (cnt < 10 || cnt > 20000 || arrAddr < 0x10000) return false;
+    outTrkAddr = trkAddr;
     outSlices = reinterpret_cast<const TrackSlice*>(arrAddr);
     outCount = cnt;
     return true;
 }
 
-static int find_closest_slice(const TrackSlice* slices, int count, const Vec3& pos, int hint) {
+using TrackAdvanceSliceFn = int(__thiscall*)(void* trackThis, int curSlice, int delta, int branchOverride);
+
+// Find the active road segment [sStart, sEnd] containing `slice` in Track::segments (track + 0x18, 0x28 bytes/entry)
+static bool get_slice_segment(uintptr_t trkAddr, int slice, int& outStart, int& outEnd) {
+    if (trkAddr < 0x10000 || slice < 0) return false;
+    uintptr_t segVecPtr = *reinterpret_cast<uintptr_t*>(trkAddr + 0x18);
+    if (segVecPtr < 0x10000) return false;
+    uintptr_t begin = *reinterpret_cast<uintptr_t*>(segVecPtr);
+    uintptr_t end   = *reinterpret_cast<uintptr_t*>(segVecPtr + 4);
+    if (begin < 0x10000 || end <= begin || ((end - begin) % 0x28) != 0) return false;
+    size_t nSeg = (end - begin) / 0x28;
+    if (nSeg == 0 || nSeg > 256) return false;
+    for (size_t i = 0; i < nSeg; ++i) {
+        uintptr_t seg = begin + i * 0x28;
+        int sStart = *reinterpret_cast<int*>(seg + 0x00);
+        int sEnd   = *reinterpret_cast<int*>(seg + 0x10);
+        if (slice >= sStart && slice <= sEnd) {
+            outStart = sStart;
+            outEnd   = sEnd;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_slice_in_active_segment(uintptr_t trkAddr, int slice) {
+    int s0 = 0, s1 = 0;
+    return get_slice_segment(trkAddr, slice, s0, s1);
+}
+
+// Pick the highest-weight open outgoing edge at a junction boundary (avoids closed/zero-weight branches)
+static int pick_best_junction_branch(uintptr_t trkAddr, int boundarySlice, int delta) {
+    uintptr_t mapPtr  = *reinterpret_cast<uintptr_t*>(trkAddr + 0x14);
+    uintptr_t jVecPtr = *reinterpret_cast<uintptr_t*>(trkAddr + 0x1C);
+    if (mapPtr < 0x10000 || jVecPtr < 0x10000) return -1;
+    int jIdx = static_cast<int>(*reinterpret_cast<int8_t*>(mapPtr + boundarySlice));
+    if (jIdx < 0) return -1;
+
+    uintptr_t jBegin = *reinterpret_cast<uintptr_t*>(jVecPtr);
+    uintptr_t jEnd   = *reinterpret_cast<uintptr_t*>(jVecPtr + 4);
+    if (jBegin < 0x10000 || jEnd <= jBegin) return -1;
+    size_t nJunc = (jEnd - jBegin) / 0x38;
+    if (static_cast<size_t>(jIdx) >= nJunc) return -1;
+
+    uintptr_t junc = jBegin + static_cast<size_t>(jIdx) * 0x38;
+    int edgeCount = *reinterpret_cast<int*>(junc + 0x20);
+    if (edgeCount <= 0 || edgeCount > 8) return -1;
+
+    int wantDir = (delta <= 0) ? 1 : 0;
+    int bestIdx = -1;
+    float bestWeight = -1.0f;
+    for (int i = 0; i < edgeCount; ++i) {
+        uintptr_t edge = *reinterpret_cast<uintptr_t*>(junc + i * 4);
+        if (edge < 0x10000) continue;
+        int dir = *reinterpret_cast<int*>(edge + 0x0C);
+        if (dir != wantDir) continue;
+        float w = *reinterpret_cast<float*>(edge + 0x08);
+        if (!std::isfinite(w)) w = 0.0f;
+        if (bestIdx < 0 || w > bestWeight) {
+            bestWeight = w;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
+static int advance_track_slice(uintptr_t trkAddr, int count, int curSlice, int delta) {
+    if (count <= 0) return 0;
+    if (curSlice < 0 || curSlice >= count) curSlice = ((curSlice % count) + count) % count;
+    if (delta == 0) return curSlice;
+
+    static const uint8_t kSig[9] = { 0x83, 0xEC, 0x08, 0x53, 0x55, 0x56, 0x8B, 0x71, 0x18 };
+    static bool s_sigChecked = false, s_sigOk = false;
+    if (!s_sigChecked) {
+        s_sigOk = (std::memcmp(reinterpret_cast<void*>(ADDR_TRACK_ADVANCE_SLICE), kSig, sizeof(kSig)) == 0);
+        s_sigChecked = true;
+    }
+
+    int sStart = 0, sEnd = 0;
+    if (s_sigOk && get_slice_segment(trkAddr, curSlice, sStart, sEnd)) {
+        int raw = curSlice + delta;
+        if (raw >= sStart && raw <= sEnd) return raw;
+        int boundary = (delta > 0) ? sEnd : sStart;
+        int bestBranch = pick_best_junction_branch(trkAddr, boundary, delta);
+        auto fn = reinterpret_cast<TrackAdvanceSliceFn>(ADDR_TRACK_ADVANCE_SLICE);
+        int next = fn(reinterpret_cast<void*>(trkAddr), curSlice, delta, bestBranch);
+        if (next >= 0 && next < count) return next;
+    }
+    return ((curSlice + delta) % count + count) % count;
+}
+
+static int find_closest_active_slice(uintptr_t trkAddr, const TrackSlice* slices, int count, const Vec3& pos) {
     int best = 0;
     float bestD2 = 1e30f;
-    if (hint >= 0 && hint < count) {
-        for (int d = -45; d <= 45; ++d) {
-            int i = (hint + d + count) % count;
-            float dx = slices[i].center.x - pos.x;
-            float dy = slices[i].center.y - pos.y;
-            float dz = slices[i].center.z - pos.z;
-            float d2 = dx*dx + dy*dy + dz*dz;
-            if (d2 < bestD2) { bestD2 = d2; best = i; }
-        }
-        if (bestD2 < 2500.0f) return best;
+    for (int i = 0; i < count; ++i) {
+        if (!is_slice_in_active_segment(trkAddr, i)) continue;
+        float dx = slices[i].center.x - pos.x;
+        float dy = slices[i].center.y - pos.y;
+        float dz = slices[i].center.z - pos.z;
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < bestD2) { bestD2 = d2; best = i; }
     }
+    if (bestD2 < 1e29f) return best;
     for (int i = 0; i < count; ++i) {
         float dx = slices[i].center.x - pos.x;
         float dy = slices[i].center.y - pos.y;
@@ -641,49 +829,73 @@ static int find_closest_slice(const TrackSlice* slices, int count, const Vec3& p
     return best;
 }
 
+// Search strictly along the active open road graph (via Track::AdvanceSlice) so Autopilot
+// NEVER snaps onto closed-off alternate branch slices behind barriers!
+static int find_closest_route_slice(uintptr_t trkAddr, const TrackSlice* slices, int count, const Vec3& pos, int hint, int dir) {
+    if (hint >= 0 && hint < count) {
+        int best = hint;
+        float bestD2 = 1e30f;
+        for (int step = -4; step <= 14; ++step) {
+            int idx = advance_track_slice(trkAddr, count, hint, step * dir);
+            float dx = slices[idx].center.x - pos.x;
+            float dy = slices[idx].center.y - pos.y;
+            float dz = slices[idx].center.z - pos.z;
+            float d2 = dx*dx + dy*dy + dz*dz;
+            if (d2 < bestD2) { bestD2 = d2; best = idx; }
+        }
+        if (bestD2 < 900.0f) return best;
+    }
+    return find_closest_active_slice(trkAddr, slices, count, pos);
+}
+
 // ---------------------------------------------------------------------------
-// On-Rails 3D Spline Autopilot (ZERO drift, automatic overtaking!)
+// On-Rails 3D Spline Autopilot (ZERO drift, active junction graph, overtaking!)
 // ---------------------------------------------------------------------------
 static void step_on_rails_autopilot(uint8_t* car, float dt) {
+    uintptr_t trkAddr = 0;
     const TrackSlice* slices = nullptr;
     int count = 0;
-    if (!get_track_slices(slices, count)) return;
+    if (!get_track_slices(trkAddr, slices, count)) return;
 
     Vec3 pos = *reinterpret_cast<Vec3*>(car + OFF_CAR_POS);
     Vec3 vel = *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL);
     Mat3 mat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
     if (!is_finite3(pos) || !is_finite3(mat.f)) return;
 
+    // Always follow the track's true race direction (0x00657430: 0 = forward, non-zero = reversed)
+    g_autoDir = (*reinterpret_cast<volatile uint32_t*>(ADDR_TRACK_REVERSED) != 0) ? -1 : 1;
+
+    int engineSlice = static_cast<int>(*reinterpret_cast<volatile int16_t*>(car + OFF_CAR_SLICE));
     if (g_reqInitAuto || g_autoSlice < 0 || g_autoSlice >= count) {
         g_reqInitAuto = false;
-        g_autoSlice = find_closest_slice(slices, count, pos, -1);
-        int nxt = (g_autoSlice + 1) % count;
-        Vec3 tan = norm3({ slices[nxt].center.x - slices[g_autoSlice].center.x,
-                           slices[nxt].center.y - slices[g_autoSlice].center.y,
-                           slices[nxt].center.z - slices[g_autoSlice].center.z });
-        g_autoDir = (dot3(tan, mat.f) >= 0.0f) ? 1 : -1;
+        if (engineSlice >= 0 && engineSlice < count && is_slice_in_active_segment(trkAddr, engineSlice)) {
+            g_autoSlice = engineSlice;
+        } else {
+            g_autoSlice = find_closest_active_slice(trkAddr, slices, count, pos);
+        }
         g_autoLane = 0.0f;
-        g_autoSpeedMs = is_finite3(vel) ? clampf(len3(vel), 10.0f, 110.0f) : 25.0f;
+        g_autoSpeedMs = is_finite3(vel) ? clampf(len3(vel), 10.0f, 106.0f) : 25.0f;
     } else {
-        g_autoSlice = find_closest_slice(slices, count, pos, g_autoSlice);
+        g_autoSlice = find_closest_route_slice(trkAddr, slices, count, pos, g_autoSlice, g_autoDir);
     }
 
     const TrackSlice& curS = slices[g_autoSlice];
-    int iNear = (g_autoSlice + g_autoDir * 4  + count * 2) % count;
-    int iMid  = (g_autoSlice + g_autoDir * 9  + count * 2) % count;
-    int iFar  = (g_autoSlice + g_autoDir * 16 + count * 2) % count;
+    int iNear = advance_track_slice(trkAddr, count, g_autoSlice, g_autoDir * 4);
+    int iMid  = advance_track_slice(trkAddr, count, g_autoSlice, g_autoDir * 9);
+    int iFar  = advance_track_slice(trkAddr, count, g_autoSlice, g_autoDir * 16);
 
+    Vec3 fallbackFwd = { curS.forward.x * g_autoDir, curS.forward.y * g_autoDir, curS.forward.z * g_autoDir };
     Vec3 tanNow = norm3({ slices[iNear].center.x - curS.center.x,
                           slices[iNear].center.y - curS.center.y,
-                          slices[iNear].center.z - curS.center.z });
+                          slices[iNear].center.z - curS.center.z }, fallbackFwd);
     Vec3 tanFar = norm3({ slices[iFar].center.x - slices[iMid].center.x,
                           slices[iFar].center.y - slices[iMid].center.y,
-                          slices[iFar].center.z - slices[iMid].center.z });
+                          slices[iFar].center.z - slices[iMid].center.z }, tanNow);
     Vec3 roadUp    = is_finite3(curS.normal) ? norm3(curS.normal, { 0, 1, 0 }) : Vec3{ 0, 1, 0 };
     Vec3 roadRight = norm3(cross3(roadUp, tanNow), { 1, 0, 0 });
 
-    float halfL = clampf(curS.leftWidth  - 1.8f, 1.5f, 4.5f);
-    float halfR = clampf(curS.rightWidth - 1.8f, 1.5f, 4.5f);
+    float halfL = clampf(curS.leftWidth  - 1.6f, 0.5f, 4.0f);
+    float halfR = clampf(curS.rightWidth - 1.6f, 0.5f, 4.0f);
 
     float desiredLane = 0.0f;
     uint32_t totalCars = *reinterpret_cast<volatile uint32_t*>(ADDR_CARS_TOTAL_NUM);
@@ -819,6 +1031,21 @@ static void restore_all_hooks() {
 
     if (g_hDx7) {
         auto base = reinterpret_cast<uintptr_t>(g_hDx7);
+        if (g_dx7PageFlipHooked) {
+            const uint8_t origPfJmp[5] = { 0xE9, 0x8E, 0x86, 0x00, 0x00 };
+            write_mem(base + DX7_OFF_PAGEFLIP_JMP, origPfJmp, 5, true);
+            g_dx7PageFlipHooked = false;
+        }
+        if (g_dx7FlipStatPatched) {
+            const uint8_t origFlipStat[6] = { 0x0F, 0x85, 0xD3, 0x00, 0x00, 0x00 };
+            write_mem(base + DX7_OFF_SKIP_FLIPSTAT, origFlipStat, 6, true);
+            g_dx7FlipStatPatched = false;
+        }
+        if (g_dx7VblankPatched) {
+            const uint8_t origVblank[5] = { 0xA1, 0x20, 0x8E, 0x05, 0x60 };
+            write_mem(base + DX7_OFF_SYNC_VBLANK, origVblank, 5, true);
+            g_dx7VblankPatched = false;
+        }
         if (g_dx7ReadRectHooked) {
             const uint8_t origReadCall[5] = { 0xE8, 0x50, 0x2A, 0x00, 0x00 };
             write_mem(base + DX7_OFF_READRECT_CALL, origReadCall, 5, true);
@@ -913,26 +1140,24 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         GetClientRect(hwnd, &rc);
         int W = rc.right, H = rc.bottom;
 
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, W, H);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
+        // Zero-allocation cached backbuffer DC/bitmap & GDI brushes (no per-frame heap/GDI churn!)
+        if (!g_hudMemDC) {
+            g_hudMemDC  = CreateCompatibleDC(hdc);
+            g_hudMemBmp = CreateCompatibleBitmap(hdc, W, H);
+            g_hudOldBmp = SelectObject(g_hudMemDC, g_hudMemBmp);
+        }
+        HDC memDC = g_hudMemDC;
 
-        HBRUSH bg = CreateSolidBrush(RGB(14, 16, 22));
-        FillRect(memDC, &rc, bg);
-        DeleteObject(bg);
+        FillRect(memDC, &rc, g_brBg);
 
         RECT bar = { 0, 0, W, 3 };
-        HBRUSH accent = CreateSolidBrush(RGB(56, 152, 255));
-        FillRect(memDC, &bar, accent);
-        DeleteObject(accent);
+        FillRect(memDC, &bar, g_brAccent);
 
-        HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
-        HGDIOBJ oldPen = SelectObject(memDC, borderPen);
+        HGDIOBJ oldPen = SelectObject(memDC, g_penBorder);
         HGDIOBJ oldBr  = SelectObject(memDC, GetStockObject(NULL_BRUSH));
         Rectangle(memDC, 0, 0, W, H);
         SelectObject(memDC, oldPen);
         SelectObject(memDC, oldBr);
-        DeleteObject(borderPen);
 
         SetBkMode(memDC, TRANSPARENT);
         HGDIOBJ oldFont = SelectObject(memDC, g_fontTitle);
@@ -941,12 +1166,16 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         SelectObject(memDC, g_fontSmall);
         SetTextColor(memDC, g_inRace ? RGB(80, 235, 140) : RGB(130, 145, 170));
-        RECT hr = { 120, 9, W - 10, 24 };
-        DrawTextA(memDC, g_inRace ? "RACE | [INS] Hide" : "MENU | [INS] Hide", -1, &hr, DT_RIGHT | DT_SINGLELINE);
+        char hdr[48];
+        if (g_liveFps > 0)
+            std::snprintf(hdr, sizeof(hdr), "%d FPS | %s | [INS]", g_liveFps, g_inRace ? "RACE" : "MENU");
+        else
+            std::snprintf(hdr, sizeof(hdr), "%s | [INS] Hide", g_inRace ? "RACE" : "MENU");
+        RECT hr = { 108, 9, W - 10, 24 };
+        DrawTextA(memDC, hdr, -1, &hr, DT_RIGHT | DT_SINGLELINE);
 
         RECT sep1 = { 10, 27, W - 10, 28 };
-        HBRUSH sepBr = CreateSolidBrush(RGB(36, 42, 56));
-        FillRect(memDC, &sep1, sepBr);
+        FillRect(memDC, &sep1, g_brSep);
 
         SelectObject(memDC, g_fontBody);
         const COLORREF cOn  = RGB(72, 242, 145);
@@ -961,12 +1190,16 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         draw_row(memDC, y, "F4",      "Autopilot (PgUp/Dn +-)", autoBuf, g_autopilot ? cOn : cOff, g_autopilot); y += dy;
         const char* bTxt = g_nitroHeld ? "NITRO!" : (g_speedBoost ? "ON" : "OFF");
         draw_row(memDC, y, "X / F8",  "Smooth Nitro (Grip)",   bTxt, g_nitroHeld ? cHot : (g_speedBoost ? cOn : cOff), g_nitroHeld || g_speedBoost); y += dy;
+        char fpsBuf[20];
+        if (g_fpsMode == 0)      std::snprintf(fpsBuf, sizeof(fpsBuf), "%d Hz", g_refreshHz);
+        else if (g_fpsMode == 1) std::snprintf(fpsBuf, sizeof(fpsBuf), "MAX");
+        else                     std::snprintf(fpsBuf, sizeof(fpsBuf), "60 Hz");
+        draw_row(memDC, y, "F9",      "FPS Unlock / Limit",    fpsBuf, (g_fpsMode == 1) ? cHot : cOn, true); y += dy;
         draw_row(memDC, y, "F5 / F6", "Save / Load Teleport",  g_hasSavedTp ? "SAVED" : "-", g_hasSavedTp ? cOn : cOff, g_hasSavedTp); y += dy;
         draw_row(memDC, y, "F7 / F10","TP->Cam / Unload",      g_dx7Patched ? "1080p" : "", cOn, false); y += dy + 4;
 
         RECT sep2 = { 10, y, W - 10, y + 1 };
-        FillRect(memDC, &sep2, sepBr);
-        DeleteObject(sepBr);
+        FillRect(memDC, &sep2, g_brSep);
         y += 5;
 
         SelectObject(memDC, g_fontSmall);
@@ -978,9 +1211,6 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         SelectObject(memDC, oldFont);
         BitBlt(hdc, 0, 0, W, H, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -991,15 +1221,19 @@ static DWORD WINAPI OverlayThread(LPVOID) {
     WNDCLASSA wc = {};
     wc.lpfnWndProc = OverlayWndProc;
     wc.hInstance = g_hModule;
-    wc.lpszClassName = "NFS5InternalHudOverlayV10";
+    wc.lpszClassName = "NFS5InternalHudOverlayV11";
     RegisterClassA(&wc);
 
     g_fontTitle = CreateFontA(15, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Segoe UI");
     g_fontBody  = CreateFontA(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Segoe UI");
     g_fontBold  = CreateFontA(13, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Segoe UI");
     g_fontSmall = CreateFontA(12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, "Consolas");
+    g_brBg      = CreateSolidBrush(RGB(14, 16, 22));
+    g_brAccent  = CreateSolidBrush(RGB(56, 152, 255));
+    g_brSep     = CreateSolidBrush(RGB(36, 42, 56));
+    g_penBorder = CreatePen(PS_SOLID, 1, RGB(50, 60, 82));
 
-    constexpr int W = 314, H = 169;
+    constexpr int W = 314, H = 186;
     g_overlayHwnd = CreateWindowExA(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         wc.lpszClassName, "", WS_POPUP,
@@ -1011,27 +1245,16 @@ static DWORD WINAPI OverlayThread(LPVOID) {
 
     KeyEdge keys;
     MSG msg = {};
-    DWORD lastRepaint = 0;
-    bool wasVisible = true;
+    DWORD lastRepaint  = 0;
+    DWORD lastSysCheck = 0;
+    DWORD lastZCheck   = 0;
+    bool  wasVisible   = true;
+    uint32_t lastHudSig = 0;
 
     while (!g_unloading) {
         while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageA(&msg);
-        }
-
-        // Keep WIDESCREEN=0 (no black letterbox bars) + force native 1920x1080x32 for races!
-        if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDESCREEN) != 0)
-            *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDESCREEN) = 0;
-        if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDTH) != static_cast<uint32_t>(g_deskW))
-            *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDTH) = static_cast<uint32_t>(g_deskW);
-        if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_HEIGHT) != static_cast<uint32_t>(g_deskH))
-            *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_HEIGHT) = static_cast<uint32_t>(g_deskH);
-        if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_DEPTH) != 32)
-            *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_DEPTH) = 32;
-
-        if (!g_dx7Patched) {
-            if (HMODULE hDx7 = GetModuleHandleA("dx7z.dll")) patch_dx7z(hDx7);
         }
 
         uint8_t* car = get_player_car();
@@ -1044,34 +1267,49 @@ static DWORD WINAPI OverlayThread(LPVOID) {
             if (g_fly) { g_autopilot = false; g_speedBoost = false; g_reqInitFly = true; }
             play_tone(g_fly ? 1050 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_fly ? "Fly ON (Mouse+WASD)" : "Fly OFF");
+            ++g_msgGen;
         }
         if (keys.pressed(VK_F3)) {
             g_freecam = !g_freecam;
             if (g_freecam) g_reqInitCam = true;
             play_tone(g_freecam ? 1150 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_freecam ? "Freecam ON (Mouse+IJKL)" : "Freecam OFF");
+            ++g_msgGen;
         }
         if (keys.pressed(VK_F4)) {
             g_autopilot = !g_autopilot;
             if (g_autopilot) { g_fly = false; g_reqInitAuto = true; }
             play_tone(g_autopilot ? 1220 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_autopilot ? "Autopilot ON (x%.1f)" : "Autopilot OFF", g_boostPower);
+            ++g_msgGen;
         }
         if (keys.pressed(VK_F8)) {
             g_speedBoost = !g_speedBoost;
             if (g_speedBoost) { g_fly = false; }
             play_tone(g_speedBoost ? 1350 : 600, 45);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_speedBoost ? "Smooth Boost ON (x%.1f)" : "Smooth Boost OFF", g_boostPower);
+            ++g_msgGen;
+        }
+        if (keys.pressed(VK_F9)) {
+            g_fpsMode = (g_fpsMode + 1) % 3;
+            g_pfNextTarget.QuadPart = 0;
+            play_tone(g_fpsMode == 1 ? 1480 : (g_fpsMode == 0 ? 1180 : 780), 40);
+            if (g_fpsMode == 0)      std::snprintf(g_lastMsg, sizeof(g_lastMsg), "FPS: Monitor (%d Hz)", g_refreshHz);
+            else if (g_fpsMode == 1) std::snprintf(g_lastMsg, sizeof(g_lastMsg), "FPS: UNLOCKED (MAX)");
+            else                     std::snprintf(g_lastMsg, sizeof(g_lastMsg), "FPS: 60 Hz Cap");
+            ++g_msgGen;
         }
         if (keys.pressed(VK_PRIOR) || keys.pressed(VK_OEM_PLUS) || keys.pressed(VK_ADD)) {
             g_boostPower = clampf(g_boostPower + 0.10f, 0.40f, 2.00f);
             play_tone(1320, 30);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
+            ++g_msgGen;
         }
         if (keys.pressed(VK_NEXT) || keys.pressed(VK_OEM_MINUS) || keys.pressed(VK_SUBTRACT)) {
             g_boostPower = clampf(g_boostPower - 0.10f, 0.40f, 2.00f);
             play_tone(760, 30);
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Speed: x%.1f (~%.0f km/h)", g_boostPower, 190.0f * g_boostPower);
+            ++g_msgGen;
         }
         if (keys.pressed(VK_F5) && inRace) { g_reqTpSave = true; play_tone(950, 35, 1250, 35); }
         if (keys.pressed(VK_F6) && inRace && g_hasSavedTp) { g_reqTpLoad = true; play_tone(1250, 35, 950, 35); }
@@ -1081,12 +1319,30 @@ static DWORD WINAPI OverlayThread(LPVOID) {
         bool wantVis = g_menuOpen && !g_unloading;
         if (wantVis != wasVisible) {
             ShowWindow(g_overlayHwnd, wantVis ? SW_SHOWNOACTIVATE : SW_HIDE);
+            if (wantVis) {
+                SetWindowPos(g_overlayHwnd, HWND_TOPMOST, 14, 14, W, H, SWP_NOACTIVATE | SWP_NOSIZE);
+                lastHudSig = 0; // force immediate repaint on show
+            }
             wasVisible = wantVis;
         }
 
         DWORD now = GetTickCount();
-        if (now - lastRepaint >= 50) {
-            lastRepaint = now;
+
+        // Low-frequency (2Hz) engine options & borderless window guard (zero CPU impact!)
+        if (now - lastSysCheck >= 500) {
+            lastSysCheck = now;
+            if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDESCREEN) != 0)
+                *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDESCREEN) = 0;
+            if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDTH) != static_cast<uint32_t>(g_deskW))
+                *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_WIDTH) = static_cast<uint32_t>(g_deskW);
+            if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_HEIGHT) != static_cast<uint32_t>(g_deskH))
+                *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_HEIGHT) = static_cast<uint32_t>(g_deskH);
+            if (*reinterpret_cast<volatile uint32_t*>(ADDR_OPT_DEPTH) != 32)
+                *reinterpret_cast<volatile uint32_t*>(ADDR_OPT_DEPTH) = 32;
+
+            if (!g_dx7Patched) {
+                if (HMODULE hDx7 = GetModuleHandleA("dx7z.dll")) patch_dx7z(hDx7);
+            }
             if (!g_gameHwnd || !IsWindow(g_gameHwnd)) {
                 g_gameHwnd = nullptr;
                 EnumWindows(EnumGameWndProc, 0);
@@ -1097,13 +1353,49 @@ static DWORD WINAPI OverlayThread(LPVOID) {
                     enforce_borderless_window(g_gameHwnd);
                 }
             }
-            if (wantVis) {
-                SetWindowPos(g_overlayHwnd, HWND_TOPMOST, 14, 14, W, H, SWP_NOACTIVATE | SWP_NOSIZE);
+        }
+
+        // Dirty-checked HUD repaint (<= 10Hz, 0 repaints when hidden or unchanged -> zero DWM stutter!)
+        if (wantVis && (now - lastRepaint >= 100)) {
+            lastRepaint = now;
+            uint32_t sig = (static_cast<uint32_t>(inRace) << 0)
+                         | (static_cast<uint32_t>(g_fly) << 1)
+                         | (static_cast<uint32_t>(g_freecam) << 2)
+                         | (static_cast<uint32_t>(g_autopilot) << 3)
+                         | (static_cast<uint32_t>(g_speedBoost) << 4)
+                         | (static_cast<uint32_t>(g_nitroHeld) << 5)
+                         | (static_cast<uint32_t>(g_hasSavedTp) << 6)
+                         | (static_cast<uint32_t>(g_dx7Patched) << 7)
+                         | (static_cast<uint32_t>(g_fpsMode & 3) << 8)
+                         | (static_cast<uint32_t>(static_cast<int>(g_boostPower * 10.0f) & 0x3F) << 10)
+                         | (static_cast<uint32_t>(g_liveFps & 0x3FF) << 16)
+                         ^ (static_cast<uint32_t>(inRace ? static_cast<int>(g_hudKmh) : 0) * 2654435761u)
+                         ^ (g_msgGen * 40503u);
+            if (sig != lastHudSig) {
+                lastHudSig = sig;
                 InvalidateRect(g_overlayHwnd, nullptr, FALSE);
             }
+            // Only re-assert TOPMOST every 2s if another window slipped above the overlay
+            if (now - lastZCheck >= 2000) {
+                lastZCheck = now;
+                if (GetWindow(g_overlayHwnd, GW_HWNDPREV) != nullptr) {
+                    SetWindowPos(g_overlayHwnd, HWND_TOPMOST, 14, 14, W, H, SWP_NOACTIVATE | SWP_NOSIZE);
+                }
+            }
         }
-        Sleep(10);
+        Sleep(12);
     }
+
+    if (g_hudMemDC) {
+        if (g_hudOldBmp) SelectObject(g_hudMemDC, g_hudOldBmp);
+        if (g_hudMemBmp) DeleteObject(g_hudMemBmp);
+        DeleteDC(g_hudMemDC);
+        g_hudMemDC = nullptr; g_hudMemBmp = nullptr; g_hudOldBmp = nullptr;
+    }
+    if (g_brBg)      { DeleteObject(g_brBg);      g_brBg = nullptr; }
+    if (g_brAccent)  { DeleteObject(g_brAccent);  g_brAccent = nullptr; }
+    if (g_brSep)     { DeleteObject(g_brSep);     g_brSep = nullptr; }
+    if (g_penBorder) { DeleteObject(g_penBorder); g_penBorder = nullptr; }
 
     DestroyWindow(g_overlayHwnd); g_overlayHwnd = nullptr;
     if (g_fontTitle) { DeleteObject(g_fontTitle); g_fontTitle = nullptr; }
@@ -1158,6 +1450,7 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
             g_savedMat = *reinterpret_cast<Mat3*>(car + OFF_CAR_ORIENT);
             g_hasSavedTp = true;
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "TP Saved!");
+            ++g_msgGen;
         }
         if (g_reqTpLoad && g_hasSavedTp) {
             g_reqTpLoad = false;
@@ -1167,6 +1460,7 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
             *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL)      = { 0, 0, 0 };
             g_autoSlice = -1;
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Teleported!");
+            ++g_msgGen;
         }
         if (g_reqTpCamOrHop) {
             g_reqTpCamOrHop = false;
@@ -1177,6 +1471,7 @@ void __fastcall hkSetCamera(void* thisPtr, void* /*edx*/, uint8_t* view) {
             *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL)      = { 0, 0, 0 };
             g_autoSlice = -1;
             std::snprintf(g_lastMsg, sizeof(g_lastMsg), g_freecam ? "TP Car -> Cam!" : "Hopped +15m!");
+            ++g_msgGen;
         }
 
         Vec3 curVel = *reinterpret_cast<Vec3*>(car + OFF_CAR_VEL);
@@ -1388,6 +1683,13 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         g_deskW = GetSystemMetrics(SM_CXSCREEN);
         g_deskH = GetSystemMetrics(SM_CYSCREEN);
         if (g_deskW < 640 || g_deskH < 480) { g_deskW = 1920; g_deskH = 1080; }
+        DEVMODEA dm = {};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency >= 30 && dm.dmDisplayFrequency <= 500) {
+            g_refreshHz = static_cast<int>(dm.dmDisplayFrequency);
+        }
+        std::snprintf(g_lastMsg, sizeof(g_lastMsg), "Win11 HD + %dHz Ready!", g_refreshHz);
         g_cx = g_deskW / 2;
         g_cy = g_deskH / 2;
         QueryPerformanceFrequency(&g_qpcFreq);
