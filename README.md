@@ -14,8 +14,9 @@
 
 [⬇️ Download Latest Release](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) &nbsp;•&nbsp;
 [✨ Features](#-windows-11-engine--crash-fixes) &nbsp;•&nbsp;
-[🎮 Controls](#-in-game-controls) &nbsp;•&nbsp;
-[🌐 Wi-Fi / LAN Guide](#-local-wi-fi--lan-multiplayer-windows-11) &nbsp;•&nbsp;
+[🎮 Controls](#-sandbox-mod--in-game-controls) &nbsp;•&nbsp;
+[⚡ DX11 / dgVoodoo2](#-optional-directx-11-boost--laptop-dgpu-dgvoodoo2) &nbsp;•&nbsp;
+[🌐 Wi-Fi / LAN](#-local-wi-fi--lan-multiplayer-windows-11) &nbsp;•&nbsp;
 [🛠️ Build](#-building-from-source)
 
 </div>
@@ -49,7 +50,7 @@ All engine fixes activate automatically on launch via `nfs5_loader.exe`:
 | **Options Menu HID Mouse Freeze** | Severe 1–2 FPS freeze in Options menu on Win11 (`DINPUT.dll` → `HID.DLL` re-enumerates all HIDs every frame) | Hooks and caches `FillDIDeviceInfo` (`0x0056FDB0` at `0x532EE4`/`0x537596`/`0x55FF3F`) per DirectInput device pointer |
 | **High-DPI Scaling Fix** | 125%/150% laptop scaling crops the viewport | Enables `PER_MONITOR_AWARE_V2` DPI awareness before window creation |
 | **>2 GB RAM Texture Fix** | Blurry textures / heap errors due to signed 32-bit RAM check | Caps `GlobalMemoryStatus` at 512 MB via IAT hook |
-| **Multi-Core Stability** | Random race-condition crashes, audio glitches, and LAN desyncs | Pins `Porsche.exe` to Core 0 (`SetProcessAffinityMask(1)`) and enables 1 ms timer resolution (`timeBeginPeriod(1)`) |
+| **Multi-Core Stability** | Random race-condition crashes, audio glitches, and LAN desyncs | Pins only `Porsche.exe`'s main thread to Core 0 (`SetThreadAffinityMask`) while leaving GPU driver, DWM, DirectSound, and HUD threads free across all CPU cores, plus 1 ms timer resolution (`timeBeginPeriod(1)`) |
 
 ---
 
@@ -61,6 +62,7 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 | :--- | :--- | :--- |
 | **`INSERT`** | Toggle HUD | Show or hide the compact top-left overlay |
 | **`Ctrl + F1`** | Fly Car | Smooth mouse-steered 3D car flight (`WASD` move, `Space`/`R` up, `Ctrl`/`F` down, `Shift` fast, hold `Alt` to free cursor) |
+| **`Ctrl + F2`** | GPU Mode *(DX11)* | Cycles **`dGPU`** (High Perf NVIDIA/AMD) → **`iGPU`** (Eco / Battery) → **`AUTO`** via `UserGpuPreferences` (works when using DirectX 11 `dgVoodoo2`; applies on restart) |
 | **`Ctrl + F3`** | 360° Freecam | Free-roaming camera (`Mouse` look, `IJKL` move, `U`/`O` up/down, `Shift` fast) |
 | **`Ctrl + F4`** | Active Road-Graph Autopilot | Uses `Porsche.exe`'s native `Track::AdvanceSlice` (`0x004817D0`) junction/segment graph to follow open circuits across multi-branch tracks without ever hitting closed-off barriers, with zero drift and overtaking |
 | **`X`** *(hold)* | Smooth Nitro | Progressive grip-stabilized acceleration (aligns velocity with steering to prevent spinouts; pauses on brake) |
@@ -75,8 +77,8 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.6.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
-2. Extract all files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.7.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
+2. Extract the files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`
    - `Setup_Win11_LAN.bat` *(optional — for Windows 11 DirectPlay & Wi-Fi LAN)*
@@ -85,6 +87,22 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
    - If `Porsche.exe` is already running, it attaches cleanly to the existing process.
 
 > **Tip:** To run races at crisp native **1920×1080×32**, add `/R:1920x1080` to your card entry in `3DSetup\3dsetup.ini` and select `1920×1080×32` in the in-game Graphics settings.
+
+---
+
+## ⚡ Optional: DirectX 11 Boost & Laptop dGPU (`dgVoodoo2`)
+
+On **desktop PCs** (e.g., RTX/GTX/Radeon with no integrated GPU), this patch works out of the box with no extra DLLs.
+
+On **Windows 11 gaming laptops (NVIDIA Optimus / AMD Hybrid)** — or if you want **16× anisotropic road filtering**, lower frame latency (~`1.7 ms`), and working **`Ctrl + F2`** (`dGPU` ↔ `iGPU`) switching — legacy DirectDraw 7 (`ddraw.dll`) ignores Windows GPU preferences and only runs on the integrated GPU. Adding **dgVoodoo2** translates DirectX 7 → **native DirectX 11**:
+
+1. Download the latest release from the official [**dgVoodoo2 Releases**](https://github.com/dege-diosg/dgVoodoo2/releases) page (tested with `v2.87.8`).
+2. From `MS\x86\` inside the archive, copy **`DDraw.dll`** and **`D3DImm.dll`** into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`).
+3. Copy our pre-tuned [**`configs/dgVoodoo.conf`**](configs/dgVoodoo.conf) (also included in the release zip under `Optional_DX11_dgVoodoo2\`) next to `Porsche.exe`.
+   - Pre-configured for `OutputAPI = d3d11_fl11_0`, borderless `1080p`, `FastVideoMemoryAccess = true`, `PrimarySurfaceBatchedUpdate = true`, `Filtering = 16`, `ForceVerticalSync = false`, and `dgVoodooWatermark = false`.
+4. Launch via **`nfs5_loader.exe`** — use **`Ctrl + F2`** anytime to switch between **`dGPU`** (dedicated GPU) and **`iGPU`** (battery-saving integrated GPU), then restart the game.
+
+*(To revert to stock Windows DirectDraw anytime, simply delete `DDraw.dll`, `D3DImm.dll`, and `dgVoodoo.conf`.)*
 
 ---
 
@@ -126,6 +144,8 @@ nfs5-win11-modern-patch/
 ├── src/
 │   ├── nfs5_internal.cpp     # Native x86 Win11 fixes, dx7z patches, hooks & HUD mod
 │   └── nfs5_loader.cpp       # 1-click suspended-launch injector & smart launcher
+├── configs/
+│   └── dgVoodoo.conf         # Optional pre-tuned dgVoodoo2 v2.87.8 DX11 preset
 ├── scripts/
 │   └── Setup_Win11_LAN.bat   # DirectPlay, Firewall & portable registry helper
 ├── build.bat                 # Automated MSVC x86 build script
