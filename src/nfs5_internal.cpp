@@ -1,5 +1,5 @@
 // src/nfs5_internal.cpp
-// x86 (32-bit) Internal DLL v1.0.7 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
+// x86 (32-bit) Internal DLL v1.0.8 (Windows 11 Ultimate Edition) for Need for Speed: Porsche Unleashed
 //
 // Complete Windows 11 Engine Fixes (active from frame 0 via nfs5_loader.exe):
 //  1. Single-Core CPU Affinity (eliminates multi-core Win11 crashes, audio glitches & LAN desyncs!)
@@ -18,7 +18,11 @@
 // 10. dx7z.dll _THRASH_readrect/_THRASH_writerect bounds guard (fixes 0x600150DD sun lens flare crash!)
 // 11. DirectInput HID DeviceInfo Cache (fixes severe Win11 Options-menu mouse freeze caused by
 //     Porsche.exe calling IDirectInputDevice::GetDeviceInfo every frame -> HID.DLL re-enumerating all HIDs!)
-// 12. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
+// 12. Point-to-Point End-of-Track Infinite Loop Fix (fixes original Porsche.exe 100% CPU hang at
+//     0x0040F666..0x0040F691 when a car resets past the last slice of non-looping tracks e.g. Cote d'Azur!)
+// 13. Smart Universal LAN IP Selection (hooks WSOCK32!gethostbyname ord 52 so LAN/P2P always picks
+//     real Wired Ethernet / Wi-Fi / Mobile Hotspot IP instead of VirtualBox 192.168.56.1, VMware, WSL, or VPN!)
+// 14. Eliminates black letterbox bars (WIDESCREEN=0) + zero-alloc cached GDI HUD overlay
 //
 // Mod Features (Ctrl+F1..F10 avoids all built-in NFS5 F1..F12 & +/- hotkeys!):
 //  - Ctrl+F1: Mouse-Steered Smooth Car Flight | Ctrl+F2: GPU Mode (dGPU/iGPU/Auto for DX11 dgVoodoo2, restart)
@@ -27,12 +31,18 @@
 //  - Ctrl+F9: FPS Mode (Monitor Hz / MAX Uncapped / 60 FPS) | Ctrl+F5/F6/F7: Teleport | INSERT: HUD | Ctrl+F10: Unload
 
 #define WIN32_LEAN_AND_MEAN
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <mmsystem.h>
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <cwctype>
+#include <vector>
 
 namespace {
 
@@ -90,6 +100,17 @@ constexpr uint8_t   ORIG_DI_CALLS[3][5]      = {
     { 0xE8, 0x15, 0x88, 0x03, 0x00 },
     { 0xE8, 0x6C, 0xFE, 0x00, 0x00 },
 };
+
+// Hook target: Car Reset-to-Track loop (0x0040F65A..0x0040F68E)
+// On point-to-point tracks (e.g. Cote d'Azur last slice 1399), Track::AdvanceSlice(last, +1, -1)
+// clamps at 'last', causing an original Porsche.exe 100% CPU infinite loop on both PCs in LAN!
+constexpr uintptr_t ADDR_RESET_CHECK_SLICE     = 0x0040F480;
+constexpr uintptr_t ADDR_RESET_INIT_CHECK_CALL = 0x0040F65A;
+constexpr uintptr_t ADDR_RESET_ADVANCE_CALL    = 0x0040F67E;
+constexpr uintptr_t ADDR_RESET_LOOP_CHECK_CALL = 0x0040F687;
+constexpr uint8_t   ORIG_RESET_INIT_CALL[5]    = { 0xE8, 0x21, 0xFE, 0xFF, 0xFF };
+constexpr uint8_t   ORIG_RESET_ADV_CALL[5]     = { 0xE8, 0x4D, 0x21, 0x07, 0x00 };
+constexpr uint8_t   ORIG_RESET_LOOP_CALL[5]    = { 0xE8, 0xF4, 0xFD, 0xFF, 0xFF };
 
 // Patch target: initrender (0x004DC180) movie render mode load at 0x004DC1CC
 // Original: 8B 4C 24 34 (mov ecx, [esp+34h]) -> 0 = broken Win11 DirectDraw YUV Overlay (black screen!)
@@ -199,6 +220,35 @@ static bool hook_iat(HMODULE mod, const char* dllName, const char* funcName, voi
     return false;
 }
 
+static bool hook_iat_ordinal(HMODULE mod, const char* dllName, uint16_t ordinal, void* newFn, void** outOrig) {
+    if (!mod) return false;
+    auto* base = reinterpret_cast<uint8_t*>(mod);
+    auto* dos  = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    auto* nt   = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    auto& dir  = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return false;
+
+    auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
+    for (; imp->Name; ++imp) {
+        const char* name = reinterpret_cast<const char*>(base + imp->Name);
+        if (_stricmp(name, dllName) != 0) continue;
+
+        auto* origThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+        auto* iatThunk  = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
+        for (; origThunk->u1.AddressOfData; ++origThunk, ++iatThunk) {
+            if (!IMAGE_SNAP_BY_ORDINAL(origThunk->u1.Ordinal)) continue;
+            if (IMAGE_ORDINAL(origThunk->u1.Ordinal) == ordinal) {
+                if (outOrig && !*outOrig) *outOrig = reinterpret_cast<void*>(iatThunk->u1.Function);
+                uintptr_t fnVal = reinterpret_cast<uintptr_t>(newFn);
+                return write_mem(reinterpret_cast<uintptr_t>(&iatThunk->u1.Function), &fnVal, sizeof(fnVal), false);
+            }
+        }
+    }
+    return false;
+}
+
 static bool is_down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 struct KeyEdge {
@@ -236,6 +286,7 @@ bool     g_setCamHooked = false;
 bool     g_aiHooked = false;
 bool     g_comboHooked = false;
 bool     g_diCallHooked[3] = { false, false, false };
+bool     g_resetLoopHooked = false;
 bool     g_moviePatched = false;
 bool     g_timerActive = false;
 bool     g_hooksOk = false;
@@ -331,6 +382,262 @@ int __cdecl hkFillDIDeviceInfo(void* pDev, void* outBuf) {
     g_diCache[slot].valid = true;
     std::memcpy(g_diCache[slot].data, outBuf, 0x21C);
     return ret;
+}
+
+// ---------------------------------------------------------------------------
+// Fix #12: Point-to-Point End-of-Track Infinite Loop Guard (0x0040F65A..0x0040F68E)
+// ---------------------------------------------------------------------------
+using ResetCheckSliceFn   = int(__cdecl*)(void* car, int slice);
+using ResetAdvanceSliceFn = int(__thiscall*)(void* trackThis, int curSlice, int delta, int hint);
+static ResetCheckSliceFn   g_origResetCheckSlice   = reinterpret_cast<ResetCheckSliceFn>(ADDR_RESET_CHECK_SLICE);
+static ResetAdvanceSliceFn g_origResetAdvanceSlice = reinterpret_cast<ResetAdvanceSliceFn>(ADDR_TRACK_ADVANCE_SLICE);
+
+static int  g_resetLoopSteps    = 0;
+static bool g_resetLoopReversed = false;
+static bool g_resetLoopForceOk  = false;
+
+int __cdecl hkResetCheckInit(void* car, int slice) {
+    g_resetLoopSteps    = 0;
+    g_resetLoopReversed = false;
+    g_resetLoopForceOk  = false;
+    return g_origResetCheckSlice(car, slice);
+}
+
+int __fastcall hkResetAdvanceSlice(void* trackThis, void* /*edx*/, int curSlice, int delta, int hint) {
+    if (g_unloading || !trackThis) {
+        return g_origResetAdvanceSlice(trackThis, curSlice, delta, hint);
+    }
+    ++g_resetLoopSteps;
+    if (g_resetLoopSteps > 64) {
+        g_resetLoopForceOk = true;
+        return curSlice;
+    }
+    int stepDir = g_resetLoopReversed ? -delta : delta;
+    int next = g_origResetAdvanceSlice(trackThis, curSlice, stepDir, hint);
+    if (next == curSlice) {
+        // Reached dead-end of a point-to-point track (e.g. Cote d'Azur slice 1399) -> search backward onto road!
+        if (!g_resetLoopReversed) {
+            g_resetLoopReversed = true;
+            next = g_origResetAdvanceSlice(trackThis, curSlice, -delta, hint);
+        }
+        if (next == curSlice) {
+            g_resetLoopForceOk = true;
+        }
+    }
+    return next;
+}
+
+int __cdecl hkResetCheckLoop(void* car, int slice) {
+    if (g_unloading) return g_origResetCheckSlice(car, slice);
+    if (g_resetLoopForceOk || g_resetLoopSteps >= 64) {
+        g_resetLoopSteps    = 0;
+        g_resetLoopReversed = false;
+        g_resetLoopForceOk  = false;
+        return 1; // Guarantee clean exit from loop
+    }
+    int ok = g_origResetCheckSlice(car, slice);
+    if (ok) {
+        g_resetLoopSteps    = 0;
+        g_resetLoopReversed = false;
+        g_resetLoopForceOk  = false;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Fix #13: Smart Universal LAN IP Selection (WSOCK32!gethostbyname ord 52)
+// Supports Wired Ethernet, Wi-Fi, Phone Hotspot, Windows Mobile Hotspot (192.168.137.1),
+// Direct PC-to-PC Ethernet cable, and Gaming VLANs (Radmin/ZeroTier/Hamachi),
+// while deprioritizing VirtualBox (192.168.56.x), VMware, Hyper-V/WSL/Docker, and Proxy VPNs!
+// ---------------------------------------------------------------------------
+using GetHostByNameFn = struct hostent*(PASCAL*)(const char* name);
+static GetHostByNameFn g_origGetHostByName = nullptr;
+
+static bool wcs_contains_ci(const wchar_t* hay, const wchar_t* needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = std::wcslen(needle);
+    for (const wchar_t* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && std::towlower(p[i]) == std::towlower(needle[i])) ++i;
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static bool has_hotspot_arp_client() {
+    ULONG sz = 0;
+    if (GetIpNetTable(nullptr, &sz, FALSE) != ERROR_INSUFFICIENT_BUFFER || sz == 0 || sz > 262144)
+        return false;
+    std::vector<uint8_t> buf(sz);
+    auto* tbl = reinterpret_cast<MIB_IPNETTABLE*>(buf.data());
+    if (GetIpNetTable(tbl, &sz, FALSE) != NO_ERROR) return false;
+    for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
+        const auto& row = tbl->table[i];
+        if (row.dwType != MIB_IPNET_TYPE_DYNAMIC && row.dwType != MIB_IPNET_TYPE_STATIC) continue;
+        uint32_t ip = ntohl(row.dwAddr);
+        // Active peer on Windows Mobile Hotspot subnet 192.168.137.2 .. 192.168.137.254
+        if ((ip & 0xFFFFFF00u) == 0xC0A88900u) {
+            uint32_t host = ip & 0xFFu;
+            if (host >= 2 && host <= 254) return true;
+        }
+    }
+    return false;
+}
+
+static int score_adapter_ipv4(const IP_ADAPTER_ADDRESSES* aa, uint32_t ipHostOrder, bool hotspotHasPeer) {
+    if (!aa) return -1000;
+    const wchar_t* desc  = aa->Description  ? aa->Description  : L"";
+    const wchar_t* fname = aa->FriendlyName ? aa->FriendlyName : L"";
+
+    auto has_kw = [&](const wchar_t* kw) {
+        return wcs_contains_ci(desc, kw) || wcs_contains_ci(fname, kw);
+    };
+
+    bool isApipa   = ((ipHostOrder & 0xFFFF0000u) == 0xA9FE0000u); // 169.254.x.x
+    bool isVboxIp  = ((ipHostOrder & 0xFFFFFF00u) == 0xC0A83800u); // 192.168.56.x
+    bool isHotspot = ((ipHostOrder & 0xFFFFFF00u) == 0xC0A88900u) || has_kw(L"wi-fi direct virtual");
+    bool isRfc1918 = ((ipHostOrder & 0xFF000000u) == 0x0A000000u) || // 10.0.0.0/8
+                     ((ipHostOrder & 0xFFF00000u) == 0xAC100000u) || // 172.16.0.0/12
+                     ((ipHostOrder & 0xFFFF0000u) == 0xC0A80000u);   // 192.168.0.0/16
+
+    bool hasGw = false;
+    for (auto* gw = aa->FirstGatewayAddress; gw; gw = gw->Next) {
+        if (gw->Address.lpSockaddr && gw->Address.lpSockaddr->sa_family == AF_INET) {
+            auto* sin = reinterpret_cast<const sockaddr_in*>(gw->Address.lpSockaddr);
+            if (sin->sin_addr.s_addr != 0) { hasGw = true; break; }
+        }
+    }
+
+    // Tier 4: Hypervisors, containers, Bluetooth, and proxy/tunnel VPNs -> always bottom
+    if (isVboxIp ||
+        has_kw(L"virtualbox") || has_kw(L"vmware") || has_kw(L"vmnet") ||
+        has_kw(L"hyper-v") || has_kw(L"vethernet") || has_kw(L"wsl") || has_kw(L"docker") ||
+        has_kw(L"bluetooth") || has_kw(L"npcap") || has_kw(L"loopback") || has_kw(L"pdanet") ||
+        has_kw(L"wintun") || has_kw(L"sockstunnel") || has_kw(L"happ") || has_kw(L"wireguard") ||
+        has_kw(L"openvpn") || has_kw(L"tap-windows") || has_kw(L"nordlynx") || has_kw(L"proton") ||
+        has_kw(L"cloudflare") || has_kw(L"warp") || has_kw(L"amnezia") || has_kw(L"sing-box") ||
+        has_kw(L"clash") || has_kw(L"v2ray") || has_kw(L"xray") || has_kw(L"outline") ||
+        aa->IfType == IF_TYPE_TUNNEL || aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+        return -500;
+    }
+
+    // Tier 2 / Active Hotspot: Windows Mobile Hotspot (192.168.137.1)
+    if (isHotspot) {
+        return hotspotHasPeer ? 1450 : 900;
+    }
+
+    // Tier 3: Gaming Virtual LANs (Radmin VPN, ZeroTier, Hamachi, Tailscale)
+    if (has_kw(L"radmin") || has_kw(L"zerotier") || has_kw(L"hamachi") || has_kw(L"tailscale")) {
+        return 300;
+    }
+
+    // Tier 1: Real Physical Wired Ethernet or Wi-Fi (router, phone hotspot, or direct cable!)
+    int score = 0;
+    if (aa->IfType == IF_TYPE_ETHERNET_CSMACD || aa->IfType == IF_TYPE_IEEE80211) {
+        score = 1000;
+        if (hasGw)     score += 200; // Connected to router / phone hotspot
+        if (isRfc1918) score += 100; // Private LAN subnet
+        if (aa->IfType == IF_TYPE_ETHERNET_CSMACD && hasGw) score += 50; // Prefer wired LAN when both up
+        if (isApipa)   score -= 350; // Direct cable without static IP still beats VirtualBox/VPN!
+    } else {
+        score = isRfc1918 ? 400 : 100;
+    }
+
+    // Gentle tie-breaker by Windows interface metric
+    int metricBonus = (aa->Ipv4Metric < 100) ? static_cast<int>(100 - aa->Ipv4Metric) : 0;
+    return score + metricBonus / 4;
+}
+
+struct hostent* PASCAL hkGetHostByName(const char* name) {
+    if (!g_origGetHostByName) return nullptr;
+    if (g_unloading) return g_origGetHostByName(name);
+
+    // Only intercept local hostname resolution; pass remote IPs/hostnames straight through!
+    char localName[256] = {};
+    bool isLocalQuery = (!name || name[0] == '\0');
+    if (!isLocalQuery && gethostname(localName, sizeof(localName)) == 0) {
+        isLocalQuery = (_stricmp(name, localName) == 0);
+    }
+    if (!isLocalQuery) {
+        return g_origGetHostByName(name);
+    }
+
+    struct hostent* orig = g_origGetHostByName(name);
+    if (!orig || orig->h_addrtype != AF_INET || orig->h_length != 4 || !orig->h_addr_list) {
+        return orig;
+    }
+
+    ULONG bufLen = 16384;
+    std::vector<uint8_t> buf(bufLen);
+    ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bufLen);
+    if (rc == ERROR_BUFFER_OVERFLOW && bufLen <= 524288) {
+        buf.resize(bufLen);
+        rc = GetAdaptersAddresses(AF_INET, flags, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &bufLen);
+    }
+    if (rc != ERROR_SUCCESS) return orig;
+
+    bool hotspotPeer = has_hotspot_arp_client();
+
+    struct Cand { uint32_t netIp; int score; };
+    std::vector<Cand> cands;
+    for (auto* aa = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); aa; aa = aa->Next) {
+        if (aa->OperStatus != IfOperStatusUp) continue;
+        for (auto* ua = aa->FirstUnicastAddress; ua; ua = ua->Next) {
+            if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) continue;
+            auto* sin = reinterpret_cast<const sockaddr_in*>(ua->Address.lpSockaddr);
+            uint32_t netIp = sin->sin_addr.s_addr;
+            uint32_t hostIp = ntohl(netIp);
+            if (netIp == 0 || (hostIp >> 24) == 127) continue;
+
+            int sc = score_adapter_ipv4(aa, hostIp, hotspotPeer);
+            bool dup = false;
+            for (auto& c : cands) {
+                if (c.netIp == netIp) {
+                    if (sc > c.score) c.score = sc;
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) cands.push_back({ netIp, sc });
+        }
+    }
+    if (cands.empty()) return orig;
+
+    // Sort descending by priority score (simple insertion sort, typically 2-6 adapters)
+    for (size_t i = 1; i < cands.size(); ++i) {
+        Cand key = cands[i];
+        size_t j = i;
+        while (j > 0 && cands[j - 1].score < key.score) {
+            cands[j] = cands[j - 1];
+            --j;
+        }
+        cands[j] = key;
+    }
+
+    // Build Winsock-compatible static hostent returning best LAN/Wi-Fi/Hotspot IP at h_addr_list[0]
+    static struct hostent s_he = {};
+    static char   s_hostName[256] = {};
+    static char*  s_aliases[1] = { nullptr };
+    static uint32_t s_addrs[16] = {};
+    static char*  s_addrPtrs[17] = {};
+
+    const char* srcName = orig->h_name ? orig->h_name : localName;
+    std::snprintf(s_hostName, sizeof(s_hostName), "%s", srcName);
+
+    size_t count = cands.size() < 16 ? cands.size() : 16;
+    for (size_t i = 0; i < count; ++i) {
+        s_addrs[i]    = cands[i].netIp;
+        s_addrPtrs[i] = reinterpret_cast<char*>(&s_addrs[i]);
+    }
+    s_addrPtrs[count] = nullptr;
+
+    s_he.h_name      = s_hostName;
+    s_he.h_aliases   = s_aliases;
+    s_he.h_addrtype  = AF_INET;
+    s_he.h_length    = 4;
+    s_he.h_addr_list = s_addrPtrs;
+    return &s_he;
 }
 
 // Live Blt source dimensions & FPS unlocker / pacer state
@@ -1174,6 +1481,7 @@ static void restore_all_hooks() {
     if (g_origMoveWindow)      { hook_iat(exeMod, "USER32.dll",   "MoveWindow",         reinterpret_cast<void*>(g_origMoveWindow),      nullptr); g_origMoveWindow      = nullptr; }
     if (g_origSetWindowLongA)  { hook_iat(exeMod, "USER32.dll",   "SetWindowLongA",     reinterpret_cast<void*>(g_origSetWindowLongA),  nullptr); g_origSetWindowLongA  = nullptr; }
     if (g_origGetCursorPos)    { hook_iat(exeMod, "USER32.dll",   "GetCursorPos",       reinterpret_cast<void*>(g_origGetCursorPos),    nullptr); g_origGetCursorPos    = nullptr; }
+    if (g_origGetHostByName)   { hook_iat_ordinal(exeMod, "WSOCK32.dll", 52,            reinterpret_cast<void*>(g_origGetHostByName),   nullptr); g_origGetHostByName   = nullptr; }
 
     if (g_aiHooked) {
         uintptr_t origFn = ADDR_AIHIGH_HUMAN_EXEC;
@@ -1189,6 +1497,12 @@ static void restore_all_hooks() {
             write_mem(ADDR_DI_CALLS[i], ORIG_DI_CALLS[i], 5, true);
             g_diCallHooked[i] = false;
         }
+    }
+    if (g_resetLoopHooked) {
+        write_mem(ADDR_RESET_INIT_CHECK_CALL, ORIG_RESET_INIT_CALL, 5, true);
+        write_mem(ADDR_RESET_ADVANCE_CALL,    ORIG_RESET_ADV_CALL,  5, true);
+        write_mem(ADDR_RESET_LOOP_CHECK_CALL, ORIG_RESET_LOOP_CALL, 5, true);
+        g_resetLoopHooked = false;
     }
     if (g_moviePatched) {
         write_mem(ADDR_MOVIE_MODE_LOAD, ORIG_MOVIE_MODE, 4, true);
@@ -1750,6 +2064,7 @@ static bool install_hooks() {
     hook_iat(exeMod, "USER32.dll",   "MoveWindow",         reinterpret_cast<void*>(&hkMoveWindow),         reinterpret_cast<void**>(&g_origMoveWindow));
     hook_iat(exeMod, "USER32.dll",   "SetWindowLongA",     reinterpret_cast<void*>(&hkSetWindowLongA),     reinterpret_cast<void**>(&g_origSetWindowLongA));
     hook_iat(exeMod, "USER32.dll",   "GetCursorPos",       reinterpret_cast<void*>(&hkGetCursorPos),       reinterpret_cast<void**>(&g_origGetCursorPos));
+    hook_iat_ordinal(exeMod, "WSOCK32.dll", 52,            reinterpret_cast<void*>(&hkGetHostByName),      reinterpret_cast<void**>(&g_origGetHostByName));
 
     if (HMODULE hDx7 = GetModuleHandleA("dx7z.dll")) patch_dx7z(hDx7);
 
@@ -1797,6 +2112,25 @@ static bool install_hooks() {
             std::memcpy(callPatch + 1, &rel, 4);
             if (write_mem(ADDR_DI_CALLS[i], callPatch, 5, true))
                 g_diCallHooked[i] = true;
+        }
+    }
+    // Guard point-to-point end-of-track car reset loop (fixes 100% CPU hang at 0x0040F666..0x0040F691!)
+    if (std::memcmp(reinterpret_cast<void*>(ADDR_RESET_INIT_CHECK_CALL), ORIG_RESET_INIT_CALL, 5) == 0 &&
+        std::memcmp(reinterpret_cast<void*>(ADDR_RESET_ADVANCE_CALL),    ORIG_RESET_ADV_CALL,  5) == 0 &&
+        std::memcmp(reinterpret_cast<void*>(ADDR_RESET_LOOP_CHECK_CALL), ORIG_RESET_LOOP_CALL, 5) == 0) {
+        uint8_t p1[5] = { 0xE8, 0, 0, 0, 0 };
+        uint8_t p2[5] = { 0xE8, 0, 0, 0, 0 };
+        uint8_t p3[5] = { 0xE8, 0, 0, 0, 0 };
+        int32_t r1 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&hkResetCheckInit)    - (ADDR_RESET_INIT_CHECK_CALL + 5));
+        int32_t r2 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&hkResetAdvanceSlice) - (ADDR_RESET_ADVANCE_CALL    + 5));
+        int32_t r3 = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&hkResetCheckLoop)    - (ADDR_RESET_LOOP_CHECK_CALL + 5));
+        std::memcpy(p1 + 1, &r1, 4);
+        std::memcpy(p2 + 1, &r2, 4);
+        std::memcpy(p3 + 1, &r3, 4);
+        if (write_mem(ADDR_RESET_INIT_CHECK_CALL, p1, 5, true) &&
+            write_mem(ADDR_RESET_ADVANCE_CALL,    p2, 5, true) &&
+            write_mem(ADDR_RESET_LOOP_CHECK_CALL, p3, 5, true)) {
+            g_resetLoopHooked = true;
         }
     }
     // Force .mad video playback to THRASH 3D quad mode (fixes Win11 black screen intro/era/chronicle videos!)

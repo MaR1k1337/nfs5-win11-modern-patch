@@ -48,6 +48,8 @@ All engine fixes activate automatically on launch via `nfs5_loader.exe`:
 | **Sun Lens-Flare Crash** | `0xC0000005` crash in `dx7z.dll+0x150DD` when the sun hits the top screen edge (`y = -2`) | Bounds-checks `_THRASH_readrect` & `_THRASH_writerect` (`+0x1E7B` / `+0x1EAB`) against active surface dimensions |
 | **FE Menu ComboBox Crash** | `0xC0000005` crash at `0x004C50DA` on NULL `FEPositionableAccessor*` | Hooks `FEComboBox::Init` (`0x004C4E3A`) and supplies a safe 28-slot fallback accessor if NULL |
 | **Options Menu HID Mouse Freeze** | Severe 1–2 FPS freeze in Options menu on Win11 (`DINPUT.dll` → `HID.DLL` re-enumerates all HIDs every frame) | Hooks and caches `FillDIDeviceInfo` (`0x0056FDB0` at `0x532EE4`/`0x537596`/`0x55FF3F`) per DirectInput device pointer |
+| **Point-to-Point Finish Hang** | 100% CPU freeze on both PCs in LAN/singleplayer if a car resets past the last slice of a non-looping track (e.g. Côte d'Azur slice `1399`) | Guards `0x0040F65A`/`0x0040F67E`/`0x0040F687` — reverses search back onto valid road when `Track::AdvanceSlice` hits a dead-end and enforces a 64-step safety cap |
+| **Smart Universal LAN IP** | NFS5 picks `192.168.56.1` (VirtualBox), VMware, WSL, or VPN adapters instead of the real network adapter | Hooks `WSOCK32!gethostbyname` (ord `52`) and ranks active Wired Ethernet, Wi-Fi, Phone Hotspot, Windows Mobile Hotspot (`192.168.137.1`), Direct Ethernet cable, and Gaming VLANs above virtual/VPN adapters |
 | **High-DPI Scaling Fix** | 125%/150% laptop scaling crops the viewport | Enables `PER_MONITOR_AWARE_V2` DPI awareness before window creation |
 | **>2 GB RAM Texture Fix** | Blurry textures / heap errors due to signed 32-bit RAM check | Caps `GlobalMemoryStatus` at 512 MB via IAT hook |
 | **Multi-Core Stability** | Random race-condition crashes, audio glitches, and LAN desyncs | Pins only `Porsche.exe`'s main thread to Core 0 (`SetThreadAffinityMask`) while leaving GPU driver, DWM, DirectSound, and HUD threads free across all CPU cores, plus 1 ms timer resolution (`timeBeginPeriod(1)`) |
@@ -77,7 +79,7 @@ Includes a compact, double-buffered, flicker-free overlay HUD that works in both
 
 ## 📦 Installation
 
-1. Download **`NFS5-Win11-Modern-Patch-v1.0.7.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
+1. Download **`NFS5-Win11-Modern-Patch-v1.0.8.zip`** from the [**Latest Release**](https://github.com/MaR1k1337/nfs5-win11-modern-patch/releases/latest) page.
 2. Extract the files directly into your *Need for Speed: Porsche Unleashed* folder (next to `Porsche.exe`):
    - `nfs5_loader.exe`
    - `nfs5_internal.dll`
@@ -114,8 +116,9 @@ On **Windows 11 gaming laptops (NVIDIA Optimus / AMD Hybrid)** — or if you wan
    - Enables Windows 11 **DirectPlay** (`Legacy Components`)
    - Adds Windows Firewall allow rules for `Porsche.exe` (TCP & UDP)
    - Registers the `dx7` driver keys in the registry (makes copied game folders portable without reinstalling)
-   - Displays your local Wi-Fi IPv4 address
-2. Disable any active VPNs during local play so both devices communicate directly over your router.
+   - Deprioritizes VirtualBox/VMware adapter metrics (`500`) so `255.255.255.255` LAN broadcasts go out your real Wi-Fi / Ethernet / Hotspot adapter (without disabling your VMs!)
+   - Displays your real LAN/Wi-Fi/Hotspot IPv4 addresses
+2. Works across **Wired Ethernet, Wi-Fi router, Phone Hotspot, Windows Mobile Hotspot (`192.168.137.1`), and Direct PC-to-PC Ethernet cable** — `nfs5_internal.dll` automatically picks the right local IP and ignores VirtualBox (`192.168.56.1`), VMware, Hyper-V/WSL, and proxy VPNs. Disable proxy VPNs during local play so both devices reach each other directly.
 3. Launch the game via **`nfs5_loader.exe`** on both machines:
    - **Host:** `Multiplayer → Peer-to-Peer → Create Game`
    - **Join:** `Multiplayer → Peer-to-Peer → Enter Host IPv4 → Join`
